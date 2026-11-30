@@ -11,7 +11,16 @@ import sympy as sp
 from pint.testing import assert_allclose as assert_approx
 from pint.testing import assert_equal
 
-from udkm1Dsim import Atom, Dielectric, Dispersion, Layer, Structure, UnitCell, u
+from udkm1Dsim import (
+    Atom,
+    Dielectric,
+    Dispersion,
+    Layer,
+    OpticalParameters,
+    Structure,
+    UnitCell,
+    u,
+)
 from udkm1Dsim.structures.dielectric import gyrotropic_tensor
 from udkm1Dsim.structures.parameter_groups import (
     ElasticParameters,
@@ -173,6 +182,10 @@ def test_layer_removed_optical_inputs():
             Layer("l", "l", **{removed: 1})
         with pytest.raises(TypeError, match=f"'{removed}' was removed"):
             Layer("l", "l", optical={removed: 1})
+        with pytest.raises(TypeError, match=f"'{removed}' was removed"):
+            OpticalParameters(**{removed: 1})
+    with pytest.raises(TypeError, match="unexpected keyword argument 'dielectrik'"):
+        OpticalParameters(dielectrik=1)
 
 
 @pytest.mark.parametrize(

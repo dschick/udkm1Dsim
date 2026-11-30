@@ -36,6 +36,7 @@ from sympy import lambdify, symbols
 from tabulate import tabulate
 
 from udkm1Dsim.structures.parameter_groups import (
+    REMOVED_OPTICAL_INPUTS,
     ElasticParameters,
     LatticeParameters,
     MagneticParameters,
@@ -57,16 +58,6 @@ from .dielectric import (
 
 u = pint.get_application_registry()
 Q_ = u.Quantity
-
-
-# removed optical inputs and their replacements
-_REMOVED_OPTICAL_INPUTS = {
-    "opt_ref_index": "dielectric=Dispersion.from_ref_index(n)",
-    "opt_pen_depth": (
-        "dielectric=Dispersion.from_opt_pen_depth(zeta) or layer.set_opt_pen_depth(zeta)"
-    ),
-    "opt_ref_index_per_strain": "the strain_model of the Dielectric",
-}
 
 
 class _GroupAttribute:
@@ -193,7 +184,7 @@ class Layer:
         self.id = id
         self.name = name
         optical = kwargs.get("optical")
-        for removed, replacement in _REMOVED_OPTICAL_INPUTS.items():
+        for removed, replacement in REMOVED_OPTICAL_INPUTS.items():
             if removed in kwargs or (isinstance(optical, dict) and removed in optical):
                 raise TypeError(f"'{removed}' was removed, use {replacement} instead!")
         self._check_inputs(kwargs)
