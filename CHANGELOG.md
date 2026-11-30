@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- feature freeze of 3.0.0: from 3.0.0b1 on, only bugs are fixed until the release of 3.0.0, and new features are postponed to 3.1.0; the PyPI classifiers give the development status "Beta", the supported Python versions, and the topic
 - **breaking**: the keyword `magnetic=True` of `Dispersion.from_atoms()`, `Dispersion.from_form_factors()`, and `Layer.dispersion_from_atoms()` is replaced by `part`, which is `"nonmagnetic"` (default), `"gyrotropic"`, or `"mld"`, and `Atom.form_factor_source(magnetic=True)` by `form_factor_source("gyrotropic")`; the structure YAML writes `part` instead of `magnetic` and still reads the `magnetic` of 3.0.0a7; a dispersion from the magnetic form factors of atoms is accepted only by `eps_mag` and one from their atomic form factors only by `eps0`
 - `Dielectric.get_tensor()` with the magnetizations of several sublattices couples the sum of the gyrotropic dispersions to their given `net` magnetization for the `gyrotropy` `"net"` and raises a `ValueError` without it, instead of coupling every dispersion to the magnetization of its sublattice; `Layer.get_dielectric_tensor()` gives the same results as before
 - **breaking**: old syntax, which was ignored silently, raises an error with its replacement, see #266:
