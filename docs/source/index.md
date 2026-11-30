@@ -116,6 +116,7 @@ D. Schick, A. Bojahr, M. Herzog, R. Shayduk, C. von Korff Schmising & M. Barghee
 :maxdepth: 1
 
 getting_started
+migration
 Examples <examples/index>
 publications
 ```
