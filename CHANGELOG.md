@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - the documentation page "Migration from 2.4 to 3.0" with the former and the new syntax of all breaking changes since 2.4, i.e. also of the parameter groups of 2.5 and the magnetization of 2.6, and the bug fixes, which change the results of 2.4
 
+### Fixed
+
+- the removed keyword arguments `opt_ref_index`, `opt_pen_depth`, and `opt_ref_index_per_strain` of `OpticalParameters` raise a `TypeError` with their replacement, as for the layers, instead of the generic error of an unexpected keyword argument, see #290
+
 ## [3.0.0b1] 2026-11-30
 
 ### Added

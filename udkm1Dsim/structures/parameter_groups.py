@@ -52,6 +52,15 @@ from .parameters import Parameter, TemperatureParameter, VectorParameter
 
 u = pint.get_application_registry()
 
+# removed optical inputs of the layers and of OpticalParameters and their replacements
+REMOVED_OPTICAL_INPUTS = {
+    "opt_ref_index": "dielectric=Dispersion.from_ref_index(n)",
+    "opt_pen_depth": (
+        "dielectric=Dispersion.from_opt_pen_depth(zeta) or layer.set_opt_pen_depth(zeta)"
+    ),
+    "opt_ref_index_per_strain": "the strain_model of the Dielectric",
+}
+
 
 class ParameterGroup:
     """A group of Parameters with units.
@@ -71,7 +80,12 @@ class ParameterGroup:
     @classmethod
     def _input_names(cls):
         """Names of the parameters, which can be given on initialization."""
-        return [name for name in inspect.signature(cls.__init__).parameters if name != "self"]
+        # without the **kwargs of removed inputs, e.g. of OpticalParameters
+        return [
+            name
+            for name, parameter in inspect.signature(cls.__init__).parameters.items()
+            if name != "self" and parameter.kind != inspect.Parameter.VAR_KEYWORD
+        ]
 
     def _parameters(self):
         """All parameters of the group by their names."""
@@ -614,7 +628,11 @@ class OpticalParameters(ParameterGroup):
         "use dielectric=Dispersion.from_ref_index(n) and layer.get_opt_pen_depth() instead"
     )
 
-    def __init__(self, dielectric=None):
+    def __init__(self, dielectric=None, **kwargs):
+        for key in kwargs:
+            if key in REMOVED_OPTICAL_INPUTS:
+                raise TypeError(f"'{key}' was removed, use {REMOVED_OPTICAL_INPUTS[key]} instead!")
+            raise TypeError(f"OpticalParameters() got an unexpected keyword argument '{key}'")
         self.dielectric = Dielectric()
         self._connect_parameters()
         if dielectric is not None:
