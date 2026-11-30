@@ -52,6 +52,20 @@ Q_ = u.Quantity
 _MAG_REPLACEMENT = 'use atom.magnetization = {"r": ..., "phi": ..., "gamma": ...} instead'
 # invalid values in the tables of Henke et al.
 _INVALID_FORM_FACTOR = -9000
+# parts of the dielectric tensor, see Dispersion.from_atoms, and the prefix
+# and the label of the form factors of the atoms for each part
+_FORM_FACTORS = {
+    "nonmagnetic": ("atomic", "Atomic"),
+    "gyrotropic": ("magnetic", "Magnetic"),
+    "mld": ("mld", "MLD"),
+}
+
+
+def _check_part(part):
+    """part of the dielectric tensor of form factors"""
+    if part not in _FORM_FACTORS:
+        raise ValueError(f"part must be one of {tuple(_FORM_FACTORS)}, not {part!r}!")
+    return _FORM_FACTORS[part][0]
 
 
 def form_factor_table(coeff, source=""):
@@ -107,6 +121,9 @@ class Atom:
         atomic_form_factor_path (str): path to atomic form factor coeffs.
         atomic_form_factor_source (str): either _henke_ or default _chantler_
         magnetic_form_factor_path (str): path to magnetic form factor coeffs.
+        mld_form_factor_path (str): path to the coefficients of the form
+            factor of the magnetic linear dichroism, e.g. of an ``.mf2``
+            file, see :meth:`get_mld_form_factor`.
         magnetization (tuple, dict, VectorParameter): magnetization as
             cartesian components, e.g. ``(0, 0, 1)``, or as dict of polar or
             cartesian components, e.g. ``{"r": 1, "phi": 90 * u.deg,
@@ -130,6 +147,8 @@ class Atom:
            angular-dependent atomic form factor.
         magnetic_form_factor_coeff (ndarray[float]): magnetic form factor
            coefficients for energy-dependent magnetic form factor.
+        mld_form_factor_coeff (ndarray[float]): coefficients of the
+           energy-dependent form factor of the magnetic linear dichroism.
 
     """
 
@@ -140,6 +159,7 @@ class Atom:
         "atomic_form_factor_path",
         "atomic_form_factor_source",
         "magnetic_form_factor_path",
+        "mld_form_factor_path",
         "magnetization",
     )
     # removed polar shortcuts of the magnetization, whose assignment would be
@@ -185,9 +205,15 @@ class Atom:
         self._magnetic_form_factor_source = (
             os.path.basename(magnetic_path) if magnetic_path else f"{self.symbol}.mf"
         )
+        mld_path = kwargs.get("mld_form_factor_path", "")
+        self.mld_form_factor_coeff = self.read_mld_form_factor_coeff(filename=mld_path)
+        self._mld_form_factor_source = (
+            os.path.basename(mld_path) if mld_path else f"{self.symbol}.mf2"
+        )
         # the given paths of the form factors, e.g. for Structure.to_yaml()
         self._atomic_form_factor_path = atomic_path
         self._magnetic_form_factor_path = magnetic_path
+        self._mld_form_factor_path = mld_path
         self._read_cromer_mann_coeff()
         # unit cells and mixed atoms containing the atom, which follow its changes
         self._owners = []
@@ -203,6 +229,7 @@ class Atom:
             "cromer_mann_coeff",
             "_atomic_form_factor_coeff",
             "_magnetic_form_factor_coeff",
+            "_mld_form_factor_coeff",
         )
     )
 
@@ -285,14 +312,16 @@ class Atom:
         )
 
     def _form_factor_lines(self):
-        """Sources and energy ranges of the atomic and magnetic form factors."""
+        """Sources and energy ranges of the atomic, magnetic, and MLD form
+        factors, where the latter are only listed if tabulated."""
         lines = []
-        for kind, magnetic in (("Atomic", False), ("Magnetic", True)):
-            source = self.form_factor_source(magnetic)
+        for part, (prefix, kind) in _FORM_FACTORS.items():
+            source = self.form_factor_source(part)
             if source is None:
-                lines.append(f"{kind} form factors: not tabulated")
+                if part != "mld":
+                    lines.append(f"{kind} form factors: not tabulated")
                 continue
-            lo, hi = self.magnetic_form_factor_range if magnetic else self.atomic_form_factor_range
+            lo, hi = getattr(self, f"{prefix}_form_factor_range")
             lines.append(
                 f"{kind} form factors: {source} from {_format_energy(lo)} to {_format_energy(hi)}"
             )
@@ -326,13 +355,16 @@ class Atom:
             [repr(parameters[name]) for name in sorted(parameters)],
             self.atomic_form_factor_coeff,
             self.magnetic_form_factor_coeff,
-        ]
+        ] + (
+            # only tabulated ones, which keeps the hashes of all other atoms
+            [] if self.mld_form_factor_coeff is None else [self.mld_form_factor_coeff]
+        )
 
     @property
     def hash(self):
         """str: unique hash of the atom from its id, symbol, atomic
         parameters, e.g. the ionicity, the Cromer-Mann coefficients, and the
-        magnetization, and its tabulated atomic and magnetic form factors,
+        magnetization, and its tabulated atomic, magnetic, and MLD form factors,
         e.g. for the hash of the X-ray simulations, see
         :meth:`.Structure.get_hash`. It is cached and calculated again after
         changes of these inputs, which must be set, e.g.
@@ -371,31 +403,50 @@ class Atom:
         self._magnetic_form_factor_coeff = coeff
         self._magnetic_form_factor_source = "custom"
 
-    def form_factor_source(self, magnetic=False):
+    @property
+    def mld_form_factor_coeff(self):
+        """ndarray[float]: tabulated form factors of the magnetic linear
+        dichroism with the columns of the photon energy (eV),
+        :math:`m^{(2)}_1`, and :math:`m^{(2)}_2`, see
+        :meth:`get_mld_form_factor`, or None if not tabulated. Setting it,
+        e.g. to experimental data, changes their source to ``custom``."""
+        return self._mld_form_factor_coeff
+
+    @mld_form_factor_coeff.setter
+    def mld_form_factor_coeff(self, coeff):
+        self._mld_form_factor_coeff = coeff
+        self._mld_form_factor_source = "custom"
+
+    def _coeff(self, part):
+        """tabulated form factors of the part of the dielectric tensor"""
+        return getattr(self, f"{_check_part(part)}_form_factor_coeff")
+
+    def form_factor_source(self, part="nonmagnetic"):
         """form_factor_source
 
-        Source of the atomic or magnetic form factors, e.g. ``Chantler``,
-        ``Henke``, the name of the file, or ``custom``.
+        Source of the atomic, magnetic, or MLD form factors, e.g.
+        ``Chantler``, ``Henke``, the name of the file, or ``custom``.
 
         Args:
-            magnetic (bool, optional): magnetic instead of atomic form factors.
-                Defaults to False.
+            part (str, optional): part of the dielectric tensor of the form
+                factors: ``"nonmagnetic"`` for the atomic, ``"gyrotropic"``
+                for the magnetic, or ``"mld"`` for the MLD form factors.
+                Defaults to ``"nonmagnetic"``.
 
         Returns:
             source (str, None): source, or None if not tabulated.
 
         """
-        if magnetic:
-            if self.magnetic_form_factor_coeff is None:
-                return None
-            return self._magnetic_form_factor_source
-        return self._atomic_form_factor_source
+        prefix = _check_part(part)
+        if part != "nonmagnetic" and self._coeff(part) is None:
+            return None
+        return getattr(self, f"_{prefix}_form_factor_source")
 
     @property
     def atomic_form_factor_range(self):
         """tuple[float]: lowest and highest photon energy (eV) of the tabulated
         atomic form factors."""
-        return self._cached_form_factor_table(False).energy_range
+        return self._cached_form_factor_table("nonmagnetic").energy_range
 
     @property
     def magnetic_form_factor_range(self):
@@ -404,7 +455,15 @@ class Atom:
         tabulated."""
         if self.magnetic_form_factor_coeff is None:
             return -np.inf, np.inf
-        return self._cached_form_factor_table(True).energy_range
+        return self._cached_form_factor_table("gyrotropic").energy_range
+
+    @property
+    def mld_form_factor_range(self):
+        """tuple[float]: lowest and highest photon energy (eV) of the tabulated
+        MLD form factors, which are zero at all energies if not tabulated."""
+        if self.mld_form_factor_coeff is None:
+            return -np.inf, np.inf
+        return self._cached_form_factor_table("mld").energy_range
 
     @property
     def has_magnetic_form_factor(self):
@@ -412,39 +471,45 @@ class Atom:
         coeff = self.magnetic_form_factor_coeff
         return coeff is not None and bool(np.any(np.atleast_2d(coeff)[:, 1:]))
 
-    def _cached_form_factor_table(self, magnetic):
-        """Table of the atomic or magnetic form factors, which is only built
-        again if their coefficients have changed."""
-        coeff = self.magnetic_form_factor_coeff if magnetic else self.atomic_form_factor_coeff
+    @property
+    def has_mld_form_factor(self):
+        """bool: true if MLD form factors are tabulated."""
+        coeff = self.mld_form_factor_coeff
+        return coeff is not None and bool(np.any(np.atleast_2d(coeff)[:, 1:]))
+
+    def _cached_form_factor_table(self, part):
+        """Table of the atomic, magnetic, or MLD form factors, which is only
+        built again if their coefficients have changed."""
+        coeff = self._coeff(part)
         tables = self.__dict__.setdefault("_form_factor_tables", {})
-        cached = tables.get(magnetic)
+        cached = tables.get(part)
         if cached is None or not np.array_equal(cached[0], coeff, equal_nan=True):
             cached = (np.array(coeff, dtype=float), form_factor_table(coeff))
-            tables[magnetic] = cached
+            tables[part] = cached
         return cached[1]
 
-    def _get_form_factor(self, energy, magnetic):
-        """Interpolated atomic or magnetic form factors for photon energies,
-        wavelengths, frequencies, or wavenumbers, which raise an error outside
-        of the tabulated energy range in the quantity and unit of the input."""
+    def _get_form_factor(self, energy, part):
+        """Interpolated atomic, magnetic, or MLD form factors for photon
+        energies, wavelengths, frequencies, or wavenumbers, which raise an
+        error outside of the tabulated energy range in the quantity and unit
+        of the input."""
         spectral = energy
         energy = np.asarray(to_energy(energy), dtype=float)
         shape = energy.shape
         energy = energy.reshape(-1)
-        coeff = self.magnetic_form_factor_coeff if magnetic else self.atomic_form_factor_coeff
+        coeff = self._coeff(part)
         if coeff is None:
-            # no magnetic form factors are tabulated
+            # no magnetic or MLD form factors are tabulated
             f = np.zeros(energy.shape, dtype=complex)
         else:
-            f = self._cached_form_factor_table(magnetic)(energy)
+            f = self._cached_form_factor_table(part)(energy)
             invalid = np.isnan(f.real) | np.isnan(f.imag)
             if np.any(invalid):
-                kind = "magnetic" if magnetic else "atomic"
-                energy_range = (
-                    self.magnetic_form_factor_range if magnetic else self.atomic_form_factor_range
-                )
+                prefix, kind = _FORM_FACTORS[part]
+                energy_range = getattr(self, f"{prefix}_form_factor_range")
                 raise undefined_error(
-                    f"The {kind} form factor of {self.id} ({self.form_factor_source(magnetic)})",
+                    f"The {kind if part == 'mld' else prefix} form factor of {self.id} "
+                    f"({self.form_factor_source(part)})",
                     energy,
                     invalid,
                     [energy_range],
@@ -507,7 +572,7 @@ class Atom:
             f (complex, ndarray[complex]): energy-dependent atomic form factors.
 
         """
-        return self._get_form_factor(energy, magnetic=False)
+        return self._get_form_factor(energy, "nonmagnetic")
 
     def read_cromer_mann_coeff(self):
         r"""read_cromer_mann_coeff
@@ -681,7 +746,90 @@ class Atom:
             m (complex, ndarray[complex]): energy-dependent magnetic form factors.
 
         """
-        return self._get_form_factor(energy, magnetic=True)
+        return self._get_form_factor(energy, "gyrotropic")
+
+    def read_mld_form_factor_coeff(self, filename=""):
+        """read_mld_form_factor_coeff
+
+        The coefficients of the form factor of the magnetic linear dichroism
+        :math:`m^{(2)}` in dependence of the photon energy :math:`E` are read
+        from a parameter file, e.g. of the type ``.mf2``, see
+        :meth:`get_mld_form_factor`.
+
+        Args:
+            filename (str): optional full path and filename to the MLD form
+                factor coefficients.
+
+        Returns:
+            m2 (ndarray[float], None): MLD form factor coefficients, or None if
+            no file is given and none is tabulated for the element.
+
+        """
+        if not filename:
+            filename = os.path.join(
+                os.path.dirname(__file__),
+                f"../parameters/magnetic_form_factors/{self.symbol:s}.mf2",
+            )
+            if not os.path.isfile(filename):
+                # no MLD form factors are tabulated for this element
+                return None
+        return read_columns(filename)
+
+    def get_mld_form_factor(self, energy):
+        r"""get_mld_form_factor
+
+        The complex form factor of the magnetic linear dichroism for the photon
+        energy :math:`E` is linearly interpolated from its table, e.g. of an
+        ``.mf2`` file with the columns of the photon energy,
+        :math:`m^{(2)}_1`, and :math:`m^{(2)}_2`:
+
+        .. math:: m^{(2)}(E) = f_\parallel - f_\perp = m^{(2)}_1 - i m^{(2)}_2
+
+        i.e. the difference of the atomic form factors for the electric field
+        parallel and perpendicular to the magnetization, with the same
+        convention as the atomic form factor :math:`f = f_1 - i f_2`, which is
+        the average of all directions, see :class:`.Dielectric`.
+
+        It is zero at all energies, if no MLD form factors are tabulated,
+        and raises a ``ValueError`` outside of the tabulated energy range.
+
+        Args:
+            energy (float, ndarray[float], Quantity): photon energy, where
+                floats are taken in eV, or other spectral Quantities, e.g. the
+                wavelength.
+
+        Returns:
+            m2 (complex, ndarray[complex]): energy-dependent MLD form factors.
+
+        """
+        return self._get_form_factor(energy, "mld")
+
+    @u.wraps(None, (None, None, "kg/m**3"), strict=False)
+    def get_mld_susceptibility(self, energy, density):
+        r"""get_mld_susceptibility
+
+        Susceptibility of the magnetic linear dichroism
+        :math:`\chi^\mathrm{MLD} = \varepsilon^\mathrm{MLD}` of the atom for the
+        photon energy :math:`E` (eV) and the mass density :math:`\rho` around
+        it, which follows from its MLD form factor :math:`m^{(2)}` as the
+        non-magnetic susceptibility from the atomic form factor, see
+        :meth:`get_susceptibility`:
+
+        .. math:: \chi^\mathrm{MLD} = -\frac{r_e \lambda^2}{\pi} n_a m^{(2)}(E)
+
+        Args:
+            energy (float, ndarray[float], Quantity): photon energy, where
+                floats are taken in eV, or other spectral Quantities.
+            density (Quantity, float): mass density, where floats are taken
+                in kg/m³.
+
+        Returns:
+            chi_mld (ndarray[complex]): susceptibility of the magnetic linear
+            dichroism.
+
+        """
+        energy = np.atleast_1d(to_energy(energy))
+        return atoms_susceptibility([(self, 1)], energy, density, part="mld")
 
     @u.wraps(None, (None, None, "kg/m**3"), strict=False)
     def get_susceptibility(self, energy, density):
@@ -714,7 +862,7 @@ class Atom:
         """
         energy = np.atleast_1d(to_energy(energy))
         chi0 = atoms_susceptibility([(self, 1)], energy, density)
-        chim = atoms_susceptibility([(self, 1)], energy, density, magnetic=True)
+        chim = atoms_susceptibility([(self, 1)], energy, density, part="gyrotropic")
         return chi0, chim
 
     # ============================================================================
@@ -813,6 +961,7 @@ class AtomMixed(Atom):
         name (str): name of the mixed atom, default is symbol.
         atomic_form_factor_path (str): path to atomic form factor coeffs.
         magnetic_form_factor_path (str): path to magnetic form factor coeffs.
+        mld_form_factor_path (str): path to MLD form factor coeffs.
         magnetization (tuple, dict, VectorParameter): magnetization as
             cartesian components, e.g. ``(0, 0, 1)``, or as dict of polar or
             cartesian components, e.g. ``{"r": 1, "phi": 90 * u.deg,
@@ -842,6 +991,7 @@ class AtomMixed(Atom):
         "name",
         "atomic_form_factor_path",
         "magnetic_form_factor_path",
+        "mld_form_factor_path",
         "magnetization",
     )
 
@@ -862,45 +1012,45 @@ class AtomMixed(Atom):
             filename=magnetic_path
         )
         self._magnetic_form_factor_source = os.path.basename(magnetic_path)
+        mld_path = kwargs.get("mld_form_factor_path", "")
+        self.mld_form_factor_coeff = self.read_mld_form_factor_coeff(filename=mld_path)
+        self._mld_form_factor_source = os.path.basename(mld_path)
         self._atomic_form_factor_path = atomic_path
         self._magnetic_form_factor_path = magnetic_path
+        self._mld_form_factor_path = mld_path
         # unit cells and mixed atoms containing the mixed atom, which follow its changes
         self._owners = []
         # changes of the parameters, e.g. of the magnetization, reset the hash
         self.atomic._owner = self
 
-    def form_factor_source(self, magnetic=False):
+    def form_factor_source(self, part="nonmagnetic"):
         """form_factor_source
 
-        Source of the atomic or magnetic form factors, which are averaged from
-        the constituents without own table.
+        Source of the atomic, magnetic, or MLD form factors, which are
+        averaged from the constituents without own table.
 
         Args:
-            magnetic (bool, optional): magnetic instead of atomic form factors.
-                Defaults to False.
+            part (str, optional): part of the dielectric tensor of the form
+                factors, see :meth:`.Atom.form_factor_source`. Defaults to
+                ``"nonmagnetic"``.
 
         Returns:
             source (str, None): source, or None if not tabulated.
 
         """
-        coeff = self.magnetic_form_factor_coeff if magnetic else self.atomic_form_factor_coeff
-        if coeff is not None:
-            return (
-                self._magnetic_form_factor_source
-                if magnetic
-                else (self._atomic_form_factor_source)
-            )
-        if magnetic and not self.has_magnetic_form_factor:
+        prefix = _check_part(part)
+        if self._coeff(part) is not None:
+            return getattr(self, f"_{prefix}_form_factor_source")
+        if part != "nonmagnetic" and not getattr(self, f"has_{prefix}_form_factor"):
             return None
         return "averaged from the constituents"
 
-    def _constituent_range(self, magnetic):
+    def _constituent_range(self, part):
         """Common energy range (eV) of the form factors of the constituents."""
+        prefix = _check_part(part)
         lo, hi = -np.inf, np.inf
         for atom, _ in self.atoms:
-            a_lo, a_hi = (
-                atom.magnetic_form_factor_range if magnetic else (atom.atomic_form_factor_range)
-            )
+            a_lo, a_hi = getattr(atom, f"{prefix}_form_factor_range")
             lo, hi = max(lo, a_lo), min(hi, a_hi)
         return lo, hi
 
@@ -910,7 +1060,7 @@ class AtomMixed(Atom):
         form factors, which is the common range of the constituents without
         own table."""
         if self.atomic_form_factor_coeff is None:
-            return self._constituent_range(magnetic=False)
+            return self._constituent_range("nonmagnetic")
         return super().atomic_form_factor_range
 
     @property
@@ -919,8 +1069,17 @@ class AtomMixed(Atom):
         form factors, which is the common range of the constituents without
         own table."""
         if self.magnetic_form_factor_coeff is None:
-            return self._constituent_range(magnetic=True)
+            return self._constituent_range("gyrotropic")
         return super().magnetic_form_factor_range
+
+    @property
+    def mld_form_factor_range(self):
+        """tuple[float]: lowest and highest photon energy (eV) of the MLD form
+        factors, which is the common range of the constituents without own
+        table."""
+        if self.mld_form_factor_coeff is None:
+            return self._constituent_range("mld")
+        return super().mld_form_factor_range
 
     @property
     def has_magnetic_form_factor(self):
@@ -929,6 +1088,14 @@ class AtomMixed(Atom):
         if self.magnetic_form_factor_coeff is None:
             return any(atom.has_magnetic_form_factor for atom, _ in self.atoms)
         return super().has_magnetic_form_factor
+
+    @property
+    def has_mld_form_factor(self):
+        """bool: true if MLD form factors are tabulated for the mixed atom or
+        for any of its constituents."""
+        if self.mld_form_factor_coeff is None:
+            return any(atom.has_mld_form_factor for atom, _ in self.atoms)
+        return super().has_mld_form_factor
 
     def _constituents_table(self):
         """Name/fraction table of the constituent atoms"""
@@ -1140,6 +1307,46 @@ class AtomMixed(Atom):
             m = super().get_magnetic_form_factor(energy)
 
         return m
+
+    def read_mld_form_factor_coeff(self, filename=""):
+        """read_mld_form_factor_coeff
+
+        The coefficients of the MLD form factor :math:`m^{(2)}` in dependence
+        of the photon energy :math:`E` must be read from an external file given
+        by ``filename``.
+
+        Args:
+            filename (str): optional full path and filename to the MLD form
+                factor coefficients.
+
+        Returns:
+            m2 (ndarray[float]): MLD form factor coefficients.
+
+        """
+        if not filename:
+            return None
+        return read_columns(filename)
+
+    def get_mld_form_factor(self, energy):
+        """get_mld_form_factor
+
+        Mixed energy dependent MLD form factors, see
+        :meth:`.Atom.get_mld_form_factor`.
+
+        Args:
+            energy (float, ndarray[float], Quantity): photon energy, where
+                floats are taken in eV, or other spectral Quantities.
+
+        Returns:
+            m2 (ndarray[complex]): energy-dependent MLD form factors.
+
+        """
+        if self.mld_form_factor_coeff is None:
+            # average of the constituents
+            return sum(
+                atom.get_mld_form_factor(energy) * fraction for atom, fraction in self.atoms
+            )
+        return super().get_mld_form_factor(energy)
 
     @Atom.atomic_number_z.setter
     def atomic_number_z(self, value):

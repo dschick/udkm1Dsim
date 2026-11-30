@@ -192,10 +192,18 @@ def test_read_columns(tmp_path):
     whitespace.write_text("# comment\nE f1 f2\n1 2 3\n4 5 6\n")
     comma = tmp_path / "data.csv"
     comma.write_text("E,f1,f2,extra\n1,2,3,9\n4,5,6,9\n")
-    for filename in (whitespace, comma):
+    # commas in comments and headers do not change the delimiter of the numbers
+    commented = tmp_path / "commented.mf2"
+    commented.write_text("# E (eV), m1, m2\nE, m1, m2\n1 2 3\n4 5 6\n")
+    for filename in (whitespace, comma, commented):
         np.testing.assert_allclose(read_columns(filename), [[1, 2, 3], [4, 5, 6]])
     with pytest.raises(ValueError, match="at least 4 columns"):
         read_columns(whitespace, columns=4)
+    # a file without lines of numbers raises instead of an empty table
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# no numbers\nE f1 f2\n")
+    with pytest.raises(ValueError, match="no lines of numbers"):
+        read_columns(empty)
 
 
 def test_spectral_table():

@@ -261,7 +261,8 @@ class _BerremanModes:
         # tensor is mirrored at the surface
         eps = eps * _MIRROR
         A, q, k_z = berreman_modes(eps, cos_theta)
-        # the opposite magnetization transposes the gyrotropic part
+        # the opposite magnetization transposes the antisymmetric gyrotropic
+        # part, while the symmetric magnetic linear dichroism is even in m
         eps_phi = np.swapaxes(eps, -1, -2)
         if np.array_equal(eps_phi, eps):
             return A, A, q, q, k_z
@@ -350,7 +351,8 @@ class BerremanElzo(_BerremanModes, MultilayerScattering):
     Multilayer scattering simulations with the exact eigenmodes of an
     arbitrary dielectric tensor of every layer following
     :cite:t:`berreman1972`, e.g. of anisotropic, birefringent, or strongly
-    magnetic layers, which are assembled by the transfer matrices of
+    magnetic layers, also with magnetic linear dichroism, which are assembled
+    by the transfer matrices of
     :cite:t:`elzo2012`. Ported from `Dyna <https://gitlab.com/dynadevgroup/Dyna>`_.
 
     The superstrate must be isotropic to define the :math:`\sigma` and
@@ -382,9 +384,10 @@ class BerremanStepanov(_BerremanModes, MultilayerScattering):
     Multilayer scattering simulations with the exact eigenmodes of an
     arbitrary dielectric tensor of every layer following
     :cite:t:`berreman1972`, e.g. of anisotropic, birefringent, or strongly
-    magnetic layers, which are assembled by the scattering-matrix recursion
-    of :cite:t:`stepanov2000`. It is the most general and stable, but also the
-    slowest formalism and serves as reference for the faster ones. Ported from
+    magnetic layers, also with magnetic linear dichroism, which are assembled
+    by the scattering-matrix recursion of :cite:t:`stepanov2000`. It is the
+    most general and stable, but also the slowest formalism and serves as
+    reference for the faster ones. Ported from
     `Dyna <https://gitlab.com/dynadevgroup/Dyna>`_.
 
     The superstrate must be isotropic to define the :math:`\sigma` and

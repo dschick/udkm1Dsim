@@ -126,6 +126,8 @@ _DIELECTRIC_KEYS = (
     "deps_dstrain",
     "euler_angles",
     "gyrotropy",
+    "eps_mld",
+    "mld_coupling",
 )
 _DIELECTRIC_INPUTS = _DIELECTRIC_KEYS + ("display_energy",)
 
@@ -133,6 +135,18 @@ _DIELECTRIC_INPUTS = _DIELECTRIC_KEYS + ("display_energy",)
 # ============================================================================
 # numbers, quantities, and expressions
 # ============================================================================
+
+
+def _read_part(data):
+    """part of the dielectric tensor of form factors, also from the key
+    magnetic of version 3.0.0a7"""
+    magnetic = data.pop("magnetic", None)
+    part = data.pop("part", None)
+    if part is None:
+        return "gyrotropic" if magnetic else "nonmagnetic"
+    if magnetic is not None:
+        raise ValueError("A dispersion of form factors takes either part or magnetic!")
+    return part
 
 
 class _ExactPrinter(StrPrinter):
@@ -490,8 +504,8 @@ class _Writer:
         magnetization = _write_vector(atom.atomic.magnetization)
         if magnetization != _write_vector(VectorParameter("")):
             data["magnetization"] = magnetization
-        for kind, magnetic in (("atomic", False), ("magnetic", True)):
-            form_factors = self._write_form_factors(atom, magnetic)
+        for kind in ("atomic", "magnetic", "mld"):
+            form_factors = self._write_form_factors(atom, kind)
             if form_factors is not None:
                 data[f"{kind}_form_factors"] = form_factors
         if not mixed:
@@ -504,10 +518,9 @@ class _Writer:
             data["atoms"] = [[self.atom(a), _number(fraction)] for a, fraction in atom.atoms]
         return data
 
-    def _write_form_factors(self, atom, magnetic):
-        """Source of the atomic or magnetic form factors, or None for the
+    def _write_form_factors(self, atom, kind):
+        """Source of the atomic, magnetic, or MLD form factors, or None for the
         default ones."""
-        kind = "magnetic" if magnetic else "atomic"
         source = getattr(atom, f"_{kind}_form_factor_source")
         path = getattr(atom, f"_{kind}_form_factor_path", "")
         coeff = getattr(atom, f"{kind}_form_factor_coeff")
@@ -516,10 +529,12 @@ class _Writer:
             return {"file": self._path(path)}
         if source != "custom" and not path:
             # the tables of the package
-            default = "" if mixed else (f"{atom.symbol}.mf" if magnetic else "Chantler")
+            defaults = {"atomic": "Chantler", "magnetic": ".mf", "mld": ".mf2"}
+            default = defaults[kind]
+            default = "" if mixed else (atom.symbol + default if kind != "atomic" else default)
             if source == default:
                 return None
-            if not magnetic and not mixed and source == "Henke":
+            if kind == "atomic" and not mixed and source == "Henke":
                 return "henke"
         # custom coefficients, embedded files, or embedded tables read back
         table = None if coeff is None else _plain(np.asarray(coeff).tolist())
@@ -626,6 +641,14 @@ class _Writer:
             data["eps_mag"] = self.dispersion(dielectric.eps_mag)
         if dielectric.gyrotropy is not None:
             data["gyrotropy"] = dielectric.gyrotropy
+        if isinstance(dielectric.eps_mld, list):
+            data["eps_mld"] = [
+                None if part is None else self.dispersion(part) for part in dielectric.eps_mld
+            ]
+        elif dielectric.eps_mld is not None:
+            data["eps_mld"] = self.dispersion(dielectric.eps_mld)
+        if dielectric.mld_coupling != "net":
+            data["mld_coupling"] = dielectric.mld_coupling
         if dielectric.strain_model != "density":
             data["strain_model"] = dielectric.strain_model
         deps = dielectric.deps_dstrain
@@ -670,9 +693,10 @@ class _Writer:
             return {"table": table}
         if kind is _FormFactors:
             table = dispersion._table
+            data = {"part": dispersion._part} if dispersion._part != "nonmagnetic" else {}
             return {
                 "form_factors": {
-                    "magnetic": dispersion._magnetic,
+                    **data,
                     "molar_mass": _number(dispersion._molar_mass),
                     "energy": _plain(table.energy.tolist()),
                     "values": _complex_array(table.values),
@@ -680,10 +704,9 @@ class _Writer:
                 }
             }
         if kind is _Atoms:
-            data = {
-                "atoms": [[self.atom(atom), _number(f)] for atom, f in dispersion._atoms],
-                "magnetic": dispersion._magnetic,
-            }
+            data = {"atoms": [[self.atom(atom), _number(f)] for atom, f in dispersion._atoms]}
+            if dispersion._part != "nonmagnetic":
+                data["part"] = dispersion._part
             if dispersion._select is not None:
                 data["select"] = list(dispersion._select)
             return data
@@ -898,7 +921,7 @@ class _Reader:
                 raise ValueError("The ionicity of a mixed atom is given by its constituents!")
             kwargs["ionicity"] = data.pop("ionicity")
         tables = {}
-        for kind in ("atomic", "magnetic"):
+        for kind in ("atomic", "magnetic", "mld"):
             source = data.pop(f"{kind}_form_factors", None)
             if source is None:
                 continue
@@ -1041,6 +1064,15 @@ class _Reader:
             )
         if "gyrotropy" in data:
             kwargs["gyrotropy"] = data.pop("gyrotropy")
+        if "eps_mld" in data:
+            eps_mld = data.pop("eps_mld")
+            kwargs["eps_mld"] = (
+                [None if part is None else self.dispersion(part) for part in eps_mld]
+                if isinstance(eps_mld, list)
+                else self.dispersion(eps_mld)
+            )
+        if "mld_coupling" in data:
+            kwargs["mld_coupling"] = data.pop("mld_coupling")
         if "strain_model" in data:
             kwargs["strain_model"] = data.pop("strain_model")
         if "deps_dstrain" in data:
@@ -1092,10 +1124,10 @@ class _Reader:
             return dispersion
         if "atoms" in data:
             atoms = [(self.atom(key), fraction) for key, fraction in data.pop("atoms")]
-            magnetic = data.pop("magnetic", False)
+            part = _read_part(data)
             select = data.pop("select", None)
             self._check_empty(data, "dispersion")
-            return _Atoms(atoms, magnetic=magnetic, select=select)
+            return _Atoms(atoms, part=part, select=select)
         if len(data) != 1:
             raise ValueError(f"Unknown dispersion {data!r}!")
         ((kind, value),) = data.items()
@@ -1109,7 +1141,7 @@ class _Reader:
                 source=value.pop("source", ""),
             )
             dispersion = _FormFactors(
-                table, _read_quantity(value.pop("molar_mass")), value.pop("magnetic", False)
+                table, _read_quantity(value.pop("molar_mass")), part=_read_part(value)
             )
             self._check_empty(value, "form factors")
             return dispersion

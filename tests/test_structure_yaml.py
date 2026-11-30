@@ -293,7 +293,7 @@ def test_atoms():
         atoms["Ti"].atomic_form_factor_coeff, ti.atomic_form_factor_coeff
     )
     assert atoms["Sr"].form_factor_source() == "custom"
-    assert atoms["Sr"].form_factor_source(magnetic=True) == "custom"
+    assert atoms["Sr"].form_factor_source("gyrotropic") == "custom"
     np.testing.assert_array_equal(atoms["Sr"].cromer_mann_coeff, sr.cromer_mann_coeff)
     assert atoms["mixed"].name == "iron oxide"
     assert atoms["mixed"].atomic.mass.magnitude == mixed.atomic.mass.magnitude
@@ -414,6 +414,88 @@ def test_gyrotropic_parts_of_sublattices():
     for original, copy in zip(layer.optical.dielectric.eps_mag, dielectric.eps_mag):
         np.testing.assert_allclose(copy.chi(energy, 6000), original.chi(energy, 6000))
     assert read.unique_layers[1][1].optical.dielectric.gyrotropy == "net"
+
+
+def test_magnetic_linear_dichroism():
+    """eps_mld as a single dispersion or one per sublattice and its coupling"""
+    mld = Dispersion.from_array([1, 2], [0.01 + 0.02j, 0.03j], kind="eps")
+    single = Layer(
+        "single",
+        "single",
+        thickness=1 * u.nm,
+        magnetization=(0, 0, 1),
+        dielectric=Dielectric(eps0=Dispersion.from_ref_index(2), eps_mld=mld),
+    )
+    antiferromagnet = Layer(
+        "afm",
+        "afm",
+        thickness=1 * u.nm,
+        magnetization=[(1, 0, 0), (-1, 0, 0)],
+        eff_spin=[0.5, 0.5],
+        mf_exch_coupling=EXCHANGE * u.J,
+        dielectric=Dielectric(
+            eps0=Dispersion.from_ref_index(2),
+            eps_mld=[mld, None],
+            mld_coupling="sublattices",
+        ),
+    )
+    S = Structure("mld")
+    S.add_sub_structure(single)
+    S.add_sub_structure(antiferromagnet)
+    text, read = round_trip(S)
+    assert_same_structure(S, read)
+    data = yaml.safe_load(text)["layers"]
+    assert "mld_coupling" not in data["single"]["optical"]["dielectric"]
+    assert data["afm"]["optical"]["dielectric"]["mld_coupling"] == "sublattices"
+    assert data["afm"]["optical"]["dielectric"]["eps_mld"][1] is None
+    for original, copy in zip(S.unique_layers[1], read.unique_layers[1]):
+        np.testing.assert_allclose(
+            copy.get_dielectric_tensor([1.0, 1.5]), original.get_dielectric_tensor([1.0, 1.5])
+        )
+
+
+def test_mld_form_factors(mld_form_factor_file):
+    """atoms with MLD form factors and dispersions of all parts, also with the
+    key magnetic of version 3.0.0a7"""
+    cobalt = Atom("Co", mld_form_factor_path=mld_form_factor_file)
+    layer = Layer(
+        "co",
+        "co",
+        thickness=1 * u.nm,
+        density=8900 * u.kg / u.m**3,
+        magnetization=(0, 1, 0),
+        dielectric=Dielectric.from_atoms(cobalt),
+    )
+    S = single(layer)
+    text, read = round_trip(S)
+    assert_same_structure(S, read)
+    data = yaml.safe_load(text)
+    assert data["atoms"]["Co"]["mld_form_factors"] == {"file": mld_form_factor_file}
+    dielectric = data["layers"]["co"]["optical"]["dielectric"]
+    assert dielectric["eps_mld"]["part"] == "mld"
+    assert dielectric["eps_mag"]["part"] == "gyrotropic"
+    assert "part" not in dielectric["eps0"]
+    layer_read = read.unique_layers[1][0]
+    np.testing.assert_allclose(
+        layer_read.get_dielectric_tensor([720.0, 750.0]),
+        layer.get_dielectric_tensor([720.0, 750.0]),
+    )
+    # embedded tables
+    text, read = round_trip(S, embed=True)
+    assert yaml.safe_load(text)["atoms"]["Co"]["mld_form_factors"]["source"] == "test.mf2"
+    np.testing.assert_allclose(
+        read.unique_layers[1][0].get_dielectric_tensor([720.0, 750.0]),
+        layer.get_dielectric_tensor([720.0, 750.0]),
+    )
+    # the key magnetic of version 3.0.0a7
+    text = S.to_yaml()
+    assert text.count("part: gyrotropic") == 1
+    old = Structure.from_yaml(text.replace("part: gyrotropic", "magnetic: true"))
+    assert old.unique_layers[1][0].optical.dielectric.eps_mag._part == "gyrotropic"
+    line = next(line for line in text.splitlines() if line.strip() == "part: gyrotropic")
+    both = line.replace("part: gyrotropic", "magnetic: true") + "\n" + line
+    with pytest.raises(ValueError, match="either part or magnetic"):
+        Structure.from_yaml(text.replace(line, both))
 
 
 # thermal and elastic parameters

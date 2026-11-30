@@ -71,7 +71,8 @@ class _ElzoModes:
         """calc_layer_dielectric_tensor
 
         Dielectric tensor of a layer at the photon energies of the simulation,
-        which must be isotropic except for its gyrotropic part, see
+        which must be isotropic except for its gyrotropic part, i.e.
+        without magnetic linear dichroism, see
         :meth:`.Layer.get_dielectric_tensor`.
 
         Args:
@@ -92,6 +93,12 @@ class _ElzoModes:
                 f"but the layer '{layer.id}' is anisotropic! Use BerremanElzo or "
                 "BerremanStepanov instead."
             )
+        if dielectric.eps_mld is not None:
+            raise ValueError(
+                f"The formalism of {type(self).__name__} is linear in the magnetization, "
+                f"but the layer '{layer.id}' has a magnetic linear dichroism eps_mld! Use "
+                "BerremanElzo or BerremanStepanov instead."
+            )
         return layer.get_dielectric_tensor(self.experiment.energy.magnitude, strain, magnetization)
 
 
@@ -101,7 +108,9 @@ class Elzo(_ElzoModes, MultilayerScattering):
     Dynamical magnetic scattering simulations by the formalism of
     :cite:t:`elzo2012` with the analytical eigenmodes of a dielectric tensor,
     which is isotropic except for its gyrotropic part to first order, and the
-    assembly of the stack by transfer matrices.
+    assembly of the stack by transfer matrices. Hence, it does not support the
+    magnetic linear dichroism ``eps_mld`` of :class:`.Dielectric`, see
+    :class:`.BerremanElzo`.
     A :class:`.UnitCell` is treated as homogeneous layer with its dielectric
     tensor as all other layers, e.g. from the average of its atoms by
     :meth:`.Layer.set_dielectric_from_atoms`, so that it does not show Bragg
