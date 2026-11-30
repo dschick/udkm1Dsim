@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0b1] 2026-11-30
+
 ### Added
 
 - the magnetic linear dichroism `eps_mld` of a `Dielectric`, i.e. the traceless term $\varepsilon^\mathrm{MLD} (m_i m_j - \delta_{ij} |\mathbf{m}|^2 / 3)$ of the dielectric tensor quadratic in the magnetization with $\varepsilon^\mathrm{MLD} = \varepsilon_\parallel - \varepsilon_\perp$, so that `eps0` is the isotropic average of all directions, for XMLD and the magneto-optical Voigt effect, given as a scalar dispersion of kind `eps` or `chi`, which scales with the density as the gyrotropic part and is not rotated by the Euler angles; it is supported by `BerremanElzo` and `BerremanStepanov`, while `Elzo` and `Stepanov`, which are linear in the magnetization, raise a `ValueError`, and `Parratt` neglects it as the whole magnetization

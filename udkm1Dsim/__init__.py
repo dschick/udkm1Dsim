@@ -82,7 +82,7 @@ __all__ = [
     "Q_",
 ]
 
-__version__ = "3.0.0a7"
+__version__ = "3.0.0b1"
 
 _REMOVED = {
     "AmorphousLayer": (
