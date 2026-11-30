@@ -8,7 +8,7 @@ with these packages:
 
 - [refnx](https://github.com/refnx/refnx) 0.1.67 (BSD-3-Clause): X-ray reflectivity by the Abeles matrices with the roughness of Névot and Croce
 - [tmm](https://github.com/sbyrnes321/tmm) 0.2.0 (MIT): complex reflection and transmission coefficients of isotropic stacks
-- [GenX](https://github.com/aglavic/genx) 3.8.14 (GPL-3.0): the Parratt recursion and the resonant magnetic X-ray reflectivity by the recursion of Stepanov and Sinha (`xrmr`), as well as the full convolution of the angular resolution in 2θ and the footprint of a Gaussian and a square beam of `spec_nx` in `xray_instrument.npz`
+- [GenX](https://github.com/aglavic/genx) 3.8.14 (GPL-3.0): the Parratt recursion and the resonant magnetic X-ray reflectivity by the recursion of Stepanov and Sinha (`xrmr`), also with its term `C` quadratic in the magnetization for the magnetic linear dichroism, as well as the full convolution of the angular resolution in 2θ and the footprint of a Gaussian and a square beam of `spec_nx` in `xray_instrument.npz`
 - [PyGTM](https://github.com/pyMatJ/pyGTM) 7a228b7 (2023-11-16) (GPL-3.0): the generalized transfer matrices of Passler and Paarmann for anisotropic layers
 - [PyLlama](https://github.com/VignoliniLab/PyLlama) e54fdb5 (2022-05-03) (GPL-3.0): the scattering matrices of the Berreman matrix of Bay et al. for arbitrary dielectric tensors
 - [Dyna](https://gitlab.com/dynadevgroup/Dyna) 6.15.0, a8bc11a (2026-10-22) (GPL-2.0-or-later): the exact Berreman formalism with the scattering-matrix recursion of Stepanov, also for gyrotropic dielectric tensors
@@ -51,6 +51,14 @@ Conventions, which follow from the comparison:
   reached. The Darwin layers of `XrayDyn` agree with the exact dynamical
   theory of GID_sl to 3e-3 in the integrated reflectivity and 1e-4 at the
   peak, but deviate by up to 5 % of the peak at the steep flanks.
+- The `mld_*` cases have the traceless magnetic linear dichroism
+  ε_ij += ε_MLD (m_i m_j − δ_ij |m|²/3) of the `eps_mld` of udkm1Dsim, which
+  is the term χ_ij += C m_i m_j of GenX with its χ₀ reduced by C |m|²/3 and
+  invariant under the change of its frame. GenX
+  returns NaN for a pure magnetic linear dichroism (B = 0) along its x or z,
+  so that it is compared only for the transverse, the oblique, and the
+  gyrotropic oblique case. Only the Berreman formalisms are compared, as Elzo
+  and Stepanov raise an error for `eps_mld`.
 - The sorting of the modes of PyLlama fails for some angles of a tilted optic
   axis and of a magnetization with a polar component, where its results are
   NaN. For the X-ray cases with a mixed direction of the magnetization it

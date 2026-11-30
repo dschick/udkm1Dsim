@@ -9,7 +9,14 @@ from pint.testing import assert_allclose as assert_quantity_allclose
 from scipy.integrate import simpson
 
 import udkm1Dsim as ud
-from tests.conftest import N_SUB, interface, magnetic_film, optical_stack, substrate_layer
+from tests.conftest import (
+    N_SUB,
+    fe_layer,
+    interface,
+    magnetic_film,
+    optical_stack,
+    substrate_layer,
+)
 from udkm1Dsim import (
     Atom,
     BerremanElzo,
@@ -2448,3 +2455,126 @@ def test_sublattice_magnetization_maps(cls):
     # the net map cannot give the magnetizations of the sublattices
     with pytest.raises(ValueError, match="Layer 'ferri'.*requires the magnetizations of all"):
         sublattices.calc_inhomogeneous_reflectivity_transmissivity(magnetization_map=net_map)
+
+
+def test_gain_warning():
+    """the tabulated atomic form factors of Fe without white line and its
+    magnetic form factors give gain at the L3 edge, which is warned once per
+    layer and energy range, while the layer without magnetization does not"""
+    S = Structure("fe")
+    layer = fe_layer(20 * u.nm, magnetization=(0, 1, 0))
+    S.add_sub_structure(layer, 1)
+    sim = simulation(BerremanStepanov, S, np.r_[700, 707, 730] * u.eV, np.r_[5] * u.deg)
+    with pytest.warns(UserWarning, match="Layer 'fe'.*gain, at 1 photon energies from 707 eV"):
+        sim.homogeneous_reflectivity_transmissivity()
+    layer.magnetization = (0, 0, 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sim.homogeneous_reflectivity_transmissivity()
+
+
+# ============================================================================
+# magnetic linear dichroism
+# ============================================================================
+
+EXACT = [BerremanElzo, BerremanStepanov]
+# eps_par - eps_perp of the film of eps0 = (2.9 + 3.4i)^2
+EPS_MLD = Dispersion.from_array(None, 0.3 + 0.2j, kind="eps")
+
+
+def mld_jones(cls, S, theta=np.r_[20, 45, 70]):
+    res = simulation(cls, S, np.r_[1.55] * u.eV, theta * u.deg).homogeneous_jones_matrices()
+    return res.jones_reflection, res.jones_transmission
+
+
+@pytest.mark.parametrize("cls", EXACT)
+@pytest.mark.parametrize("axis", [0, 1, 2], ids=["transverse", "longitudinal", "polar"])
+def test_mld_equals_uniaxial_layer(cls, axis):
+    """a magnetization along a principal axis gives the uniaxial tensor with
+    eps_par = eps0 + 2/3 eps_mld along and eps_perp = eps0 - 1/3 eps_mld
+    perpendicular to the magnetization"""
+    m = np.zeros(3)
+    m[axis] = 1
+    S = magnetic_film(tuple(m), eps_mag=None, eps_mld=EPS_MLD)
+    uniaxial = magnetic_film((0, 0, 0), eps_mag=None)
+    eps0, eps_mld = (2.9 + 3.4j) ** 2, 0.3 + 0.2j
+    principal = np.where(m == 1, eps0 + 2 / 3 * eps_mld, eps0 - eps_mld / 3)
+    uniaxial.get_layer_handle(0).optical.dielectric = Dielectric(
+        eps0=Dispersion.from_array(None, principal, kind="eps")
+    )
+    for actual, expected in zip(mld_jones(cls, S), mld_jones(cls, uniaxial)):
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("cls", EXACT)
+def test_mld_is_even_in_magnetization(cls):
+    """the reflection of a pure magnetic linear dichroism is the same for the
+    opposite magnetization, and the Voigt geometry converts sigma to pi"""
+    m = (0.48, 0.6, 0.64)
+    R, T = mld_jones(cls, magnetic_film(m, eps_mag=None, eps_mld=EPS_MLD))
+    R_rev, T_rev = mld_jones(
+        cls, magnetic_film(tuple(-c for c in m), eps_mag=None, eps_mld=EPS_MLD)
+    )
+    np.testing.assert_allclose(R_rev, R, rtol=1e-12)
+    np.testing.assert_allclose(T_rev, T, rtol=1e-12)
+    R_0, _ = mld_jones(cls, magnetic_film((0, 0, 0), eps_mag=None, eps_mld=EPS_MLD))
+    assert relative(R, R_0) > 1e-3
+    assert np.max(np.abs(R[..., 1, 0])) > 1e-3 * np.max(np.abs(R))
+    # with the gyrotropic part, only its contribution reverses
+    R_gyro, _ = mld_jones(cls, magnetic_film(m, eps_mld=EPS_MLD))
+    R_gyro_rev, _ = mld_jones(cls, magnetic_film(tuple(-c for c in m), eps_mld=EPS_MLD))
+    assert relative(R_gyro_rev, R_gyro) > 1e-3
+
+
+@pytest.mark.parametrize("cls", EXACT)
+def test_mld_absorption(cls):
+    """energy conservation of the absorption with magnetic linear dichroism,
+    which is the same for the opposite magnetization"""
+    S = magnetic_film((0.6, 0.8, 0), eps_mag=None, eps_mld=EPS_MLD)
+    sim = simulation(cls, S, np.r_[1.55] * u.eV, np.r_[30, 60, 90] * u.deg)
+    check_energy_conservation(sim)
+    res = sim.homogeneous_absorption(np.linspace(0, 10e-9, 11), dichroic=True)
+    np.testing.assert_allclose(res.K_phi, res.K, rtol=1e-12)
+
+
+def test_parratt_neglects_mld():
+    """Parratt neglects the magnetization, also its magnetic linear dichroism,
+    while the formalisms linear in the magnetization raise"""
+    theta = np.r_[20, 45] * u.deg
+    S = magnetic_film((0, 0, 1), eps_mag=None, eps_mld=EPS_MLD)
+    R = simulation(Parratt, S, np.r_[1.55] * u.eV, theta).homogeneous_reflectivity_transmissivity()
+    S_0 = magnetic_film((0, 0, 1), eps_mag=None)
+    R_0 = simulation(Parratt, S_0, np.r_[1.55] * u.eV, theta)
+    np.testing.assert_allclose(R.R, R_0.homogeneous_reflectivity_transmissivity().R)
+    for cls in (Elzo, Stepanov):
+        with pytest.raises(ValueError, match="layer 'fe' has a magnetic linear dichroism eps_mld"):
+            simulation(cls, S, np.r_[1.55] * u.eV, theta).homogeneous_reflectivity_transmissivity()
+
+
+@pytest.mark.parametrize("cls", EXACT)
+def test_mld_of_sublattice_magnetization_maps(cls):
+    """the magnetic linear dichroism of the sublattices of a ferrimagnet in a
+    sublattice map, while its gyrotropic part couples to the net
+    magnetization, and a net map cannot give it"""
+    energy, theta = np.r_[700] * u.eV, np.r_[5, 20] * u.deg
+    S = ferrimagnetic_stack("net")
+    ferri = S.get_layer_handle(0)
+    R_gyro = simulation(cls, S, energy, theta).homogeneous_reflectivity_transmissivity().R
+    ferri.optical.dielectric.eps_mld = [
+        Dispersion.from_array(None, 2e-2 + 1e-2j, kind="eps"),
+        Dispersion.from_array(None, -1e-2 + 5e-3j, kind="eps"),
+    ]
+    ferri.optical.dielectric.mld_coupling = "sublattices"
+    sim = simulation(cls, S, energy, theta)
+    R_static = sim.homogeneous_reflectivity_transmissivity().R
+    assert relative(R_static, R_gyro) > 1e-6
+    # the static magnetizations of the sublattices as map of a single delay
+    sublattice_map = np.zeros([1, 4, 2, 3])
+    sublattice_map[0, :, 0, 1] = 1
+    sublattice_map[0, :2, 1, 1] = -1
+    R_map = sim.calc_inhomogeneous_reflectivity_transmissivity(magnetization_map=sublattice_map)[0]
+    np.testing.assert_allclose(R_map[0], R_static, rtol=1e-12)
+    with pytest.raises(ValueError, match='Layer .ferri.*mld_coupling "sublattices" requires'):
+        sim.calc_inhomogeneous_reflectivity_transmissivity(
+            magnetization_map=sublattice_map[:, :, 0, :]
+        )

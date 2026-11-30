@@ -34,11 +34,16 @@ def build_layer(spec, eps):
     """Layer with a constant dielectric tensor from the inputs of a case,
     where the substrate has no thickness, so that the transmission is given
     at its top interface as by the references."""
-    if "g" in spec:
-        g = complex_value(spec["g"])
+    if "g" in spec or "mld" in spec:
+        g, mld = complex_value(spec.get("g", 0)), complex_value(spec.get("mld", 0))
         dielectric = ud.Dielectric(
             eps0=ud.Dispersion.from_ref_index(complex_value(spec["n"])),
-            eps_mag=ud.Dispersion.from_array([1e-3, 1e5], [g, g], kind="eps"),
+            eps_mag=ud.Dispersion.from_array([1e-3, 1e5], [g, g], kind="eps")
+            if "g" in spec
+            else None,
+            eps_mld=ud.Dispersion.from_array([1e-3, 1e5], [mld, mld], kind="eps")
+            if "mld" in spec
+            else None,
             strain_model="none",
         )
     elif "principal" in spec:
@@ -90,7 +95,7 @@ def assert_close(actual, reference, rtol):
 
 def formalisms(meta):
     case = meta["case"]
-    if case.startswith("birefringent"):
+    if case.startswith(("birefringent", "mld")):
         return EXACT
     if case.startswith("magnetic"):
         return EXACT + FIRST_ORDER
@@ -107,7 +112,8 @@ CASES = [
 @pytest.mark.parametrize("path", REFERENCES, ids=[path.stem for path in REFERENCES])
 def test_reference_dielectric_tensors(path):
     """the layers reproduce the dielectric tensors of the references in the
-    frame of Elzo, also the gyrotropic part from their magnetization"""
+    frame of Elzo, also the gyrotropic part and the magnetic linear dichroism
+    from their magnetization"""
     data, meta = load(path)
     _, layers = build_structure(data, meta)
     for layer, eps in zip(layers, data["eps"]):
@@ -171,6 +177,16 @@ def test_reflection_transmission_against_pygtm(path, cls):
     assert_close(np.abs(R[:, 1, 1]) ** 2, np.abs(r[:, 0]) ** 2, rtol)
     assert_close(np.abs(T[:, 0, 0]), np.abs(t[:, 3]), rtol)
     assert_close(np.abs(T[:, 1, 1]), np.abs(t[:, 0]), rtol)
+
+
+@pytest.mark.parametrize("cls", FIRST_ORDER)
+def test_first_order_formalisms_reject_mld(cls):
+    """Elzo and Stepanov are linear in the magnetization and raise for the
+    magnetic linear dichroism instead of neglecting it"""
+    data, meta = load(Path(__file__).parent / "data" / "references" / "mld_xray_oblique.npz")
+    S, _ = build_structure(data, meta)
+    with pytest.raises(ValueError, match="Layer 'film'|layer 'film'.*eps_mld"):
+        jones(cls, S, data, meta)
 
 
 def first_order_rtol(cls, meta, rtol):

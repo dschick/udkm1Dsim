@@ -80,6 +80,7 @@ import pint
 from tqdm.auto import tqdm
 
 from ...helpers import convert_polar_to_cartesian, make_hash_md5, to_angle
+from ...structures.dielectric import has_gain
 from ...structures.layers import Layer, Vacuum
 from ...structures.structure import Structure
 from ..result import Result, find_source, get_entry
@@ -1165,6 +1166,7 @@ class MultilayerScattering(Scattering):
         if cache is not None and key in cache:
             return cache[key]
         eps = self.calc_layer_dielectric_tensor(layer, strain, magnetization)
+        self._warn_for_gain(layer, eps)
         if self._azimuth != 0:
             # the tensor of the fixed sample in the frame of the beam
             R = self._beam_rotation()
@@ -1178,6 +1180,22 @@ class MultilayerScattering(Scattering):
         if cache is not None:
             cache[key] = result
         return result
+
+    def _warn_for_gain(self, layer, eps):
+        """warn once per layer and energy range for a dielectric tensor with
+        gain, see :func:`~udkm1Dsim.structures.dielectric.has_gain`"""
+        gain = has_gain(eps)
+        if not np.any(gain):
+            return
+        energy = np.broadcast_to(np.ravel(self.experiment.energy.magnitude), gain.shape)[gain]
+        warnings.warn(
+            f"Layer '{layer.id}': the dielectric tensor has a negative absorption, i.e. gain, "
+            f"at {gain.sum():d} photon energies from {energy.min():.6g} eV to "
+            f"{energy.max():.6g} eV, "
+            "e.g. from magnetic form factors, which do not fit the atomic form factors, which "
+            "can give reflectivities or transmissivities above 1!",
+            stacklevel=2,
+        )
 
     @staticmethod
     def _homogeneous_entries(nodes, strains, magnetizations):

@@ -596,7 +596,7 @@ def test_atom_form_factor_out_of_range():
 def test_atom_form_factor_sources_and_display():
     atom = Atom("Fe")
     assert atom.form_factor_source() == "Chantler"
-    assert atom.form_factor_source(magnetic=True) == "Fe.mf"
+    assert atom.form_factor_source("gyrotropic") == "Fe.mf"
     assert atom.has_magnetic_form_factor
     text = repr(atom)
     assert "Atomic form factors: Chantler from 10.69 eV to 30.01 keV" in text
@@ -608,11 +608,50 @@ def test_atom_form_factor_sources_and_display():
     assert atom.get_atomic_form_factor(705) == pytest.approx(2 - 3j)
     # without magnetic form factors
     atom.magnetic_form_factor_coeff = None
-    assert atom.form_factor_source(magnetic=True) is None
+    assert atom.form_factor_source("gyrotropic") is None
     assert not atom.has_magnetic_form_factor
     assert atom.get_magnetic_form_factor(1e6) == 0
     assert atom.magnetic_form_factor_range == (-np.inf, np.inf)
     assert "Magnetic form factors: not tabulated" in repr(atom)
+
+
+def test_atom_mld_form_factors(mld_form_factor_file):
+    """MLD form factors m2 = f_par - f_perp of an .mf2 file, see #155"""
+    plain = Atom("Co")
+    assert plain.form_factor_source("mld") is None
+    assert not plain.has_mld_form_factor
+    assert plain.get_mld_form_factor(750) == 0
+    assert plain.mld_form_factor_range == (-np.inf, np.inf)
+    assert "MLD" not in repr(plain)
+    # the hash of atoms without MLD form factors is unchanged
+    assert len(plain._hash_params()) == 6
+    atom = Atom("Co", mld_form_factor_path=mld_form_factor_file)
+    assert atom.form_factor_source("mld") == "test.mf2"
+    assert atom.has_mld_form_factor
+    assert atom.mld_form_factor_range == (700, 800)
+    assert atom.get_mld_form_factor(725) == pytest.approx(1 - 0.5j)
+    assert "MLD form factors: test.mf2 from 700 eV to 800 eV" in repr(atom)
+    assert atom.hash != plain.hash
+    with pytest.raises(ValueError, match="The MLD form factor of Co"):
+        atom.get_mld_form_factor(900)
+    # the susceptibility converts like the atomic form factor f = f1 - i f2
+    energy = np.array([725.0, 750.0])
+    chi0, _ = atom.get_susceptibility(energy, 8900)
+    np.testing.assert_allclose(
+        atom.get_mld_susceptibility(energy, 8900) / atom.get_mld_form_factor(energy),
+        chi0 / atom.get_atomic_form_factor(energy),
+    )
+    with pytest.raises(ValueError, match="part must be one of"):
+        atom.form_factor_source("magnetic")
+    # averaged by the fractions of a mixed atom without own table
+    mixed = AtomMixed("CoFe")
+    mixed.add_atom(atom, 0.5)
+    mixed.add_atom(Atom("Fe"), 0.5)
+    assert mixed.has_mld_form_factor
+    assert mixed.form_factor_source("mld") == "averaged from the constituents"
+    assert mixed.get_mld_form_factor(725) == pytest.approx(0.5 - 0.25j)
+    own = AtomMixed("CoFe", mld_form_factor_path=mld_form_factor_file)
+    assert own.form_factor_source("mld") == "test.mf2"
 
 
 def test_atom_mixed_form_factor_ranges():
@@ -636,7 +675,9 @@ def test_atom_form_factor_table_follows_the_coefficients():
     atom = Atom("Fe")
     energy = np.array([700.0])
     reference = atom.get_atomic_form_factor(energy)
-    assert atom._cached_form_factor_table(False) is atom._cached_form_factor_table(False)
+    assert atom._cached_form_factor_table("nonmagnetic") is atom._cached_form_factor_table(
+        "nonmagnetic"
+    )
     atom.atomic_form_factor_coeff[:, 1] *= 2  # changed in place
     assert not np.allclose(atom.get_atomic_form_factor(energy), reference)
 

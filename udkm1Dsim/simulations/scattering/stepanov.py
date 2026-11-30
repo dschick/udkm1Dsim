@@ -49,8 +49,10 @@ class Stepanov(_ElzoModes, MultilayerScattering):
     `Dyna <https://gitlab.com/dynadevgroup/Dyna>`_.
 
     The dielectric tensor of every layer must be isotropic except for its
-    gyrotropic part, and a :class:`.UnitCell` is treated as homogeneous layer
-    with its dielectric tensor.
+    gyrotropic part, i.e. without the magnetic linear dichroism ``eps_mld`` of
+    :class:`.Dielectric`, see :class:`.BerremanStepanov`, and a
+    :class:`.UnitCell` is treated as homogeneous layer with its dielectric
+    tensor.
 
     Args:
         S (Structure): sample to do simulations with.

@@ -40,7 +40,8 @@ class Parratt(MultilayerScattering):
     Multilayer scattering simulations of isotropic layers by the recursion of
     :cite:t:`parratt1954` for the uncoupled :math:`\sigma` (:math:`s`) and
     :math:`\pi` (:math:`p`) polarizations from the X-ray to the optical range.
-    It is the fastest formalism, but neglects the magnetization and requires
+    It is the fastest formalism, but neglects the magnetization, i.e. the
+    gyrotropic part and the magnetic linear dichroism, and requires
     isotropic dielectric tensors of all layers. The interface roughness
     :math:`\sigma_j` is included by the factor of :cite:t:`nevot1980`
 

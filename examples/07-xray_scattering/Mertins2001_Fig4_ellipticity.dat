@@ -1,0 +1,17 @@
+# Measured Voigt ellipticity of Fig. 4 with half the length of its error bars (0 without) of Mertins et al.; Phys. Rev. Lett. 87; 047401 (2001); 200 nm amorphous Co; extracted from the vector graphics of the PDF.
+# E (eV)  epsilon_V (deg)  error (deg)
+777.4972 -0.1981 0.1512
+777.5089 0.0070 0.1498
+777.5089 0.0013 0.0000
+777.7495 0.0875 0.1748
+777.7892 0.0928 0.0000
+777.9983 0.4313 0.1498
+778.0099 0.4727 0.0000
+778.0970 1.1469 0.2011
+778.2196 1.2914 0.1498
+778.8077 2.0374 0.1512
+779.4986 0.4313 0.1748
+779.5061 0.4896 0.0000
+779.7474 -0.1124 0.1761
+779.9996 -0.2232 0.1498
+780.0078 -0.1124 0.0000

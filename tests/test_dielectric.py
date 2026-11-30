@@ -17,7 +17,7 @@ from udkm1Dsim import (
     UnitCell,
     u,
 )
-from udkm1Dsim.structures.dielectric import euler_matrix, gyrotropic_tensor, to_energy
+from udkm1Dsim.structures.dielectric import euler_matrix, gyrotropic_tensor, has_gain, to_energy
 
 # ============================================================================
 # Dispersion
@@ -235,6 +235,109 @@ def test_dielectric_gyrotropic_tensor():
         levi_civita[i, j, k], levi_civita[j, i, k] = 1, -1
     expected = (1.1 + 0.01j) * np.eye(3) - 1j * chim[0] * np.einsum("ijk,k->ij", levi_civita, m)
     np.testing.assert_allclose(eps, expected)
+
+
+MLD = Dispersion.from_array(None, 0.02 + 0.01j, kind="eps")
+
+
+def test_dielectric_mld_tensor():
+    """eps_ij = eps0 delta_ij - i eps_mag e_ijk m_k + eps_mld (m_i m_j -
+    delta_ij |m|^2 / 3), whose magnetic linear dichroism is symmetric,
+    traceless, and even in the magnetization"""
+    m = 0.7 * np.array([np.sin(0.4) * np.cos(1.1), np.sin(0.4) * np.sin(1.1), np.cos(0.4)])
+    eps0, eps_mag, eps_mld = 2.25, 0.01 + 0.002j, 0.02 + 0.01j
+    dielectric = Dielectric(
+        eps0=Dispersion.from_ref_index(1.5),
+        eps_mag=Dispersion.from_array(None, eps_mag, kind="eps"),
+        eps_mld=MLD,
+        strain_model="none",
+    )
+    eps = dielectric.get_tensor(1.5, magnetization=m)[0]
+    traceless = np.outer(m, m) - np.dot(m, m) / 3 * np.eye(3)
+    expected = gyrotropic_tensor([eps0], [eps_mag], m)[0] + eps_mld * traceless
+    np.testing.assert_allclose(eps, expected)
+    np.testing.assert_allclose(
+        gyrotropic_tensor([eps0], [eps_mag], m, eps_mld=[eps_mld])[0], expected
+    )
+    # the gyrotropic part reverses, the magnetic linear dichroism does not
+    np.testing.assert_allclose(dielectric.get_tensor(1.5, magnetization=-m)[0], eps.T)
+    # eps_mld = eps_par - eps_perp for a unit magnetization, whose average is eps0
+    eps_z = dielectric.get_tensor(1.5, magnetization=(0, 0, 1))[0]
+    np.testing.assert_allclose(eps_z[2, 2] - eps_z[0, 0], eps_mld)
+    np.testing.assert_allclose(np.trace(eps_z) / 3, eps0)
+    # chi and eps are the same for the difference
+    dielectric.eps_mld = Dispersion.from_array(None, eps_mld, kind="chi")
+    np.testing.assert_allclose(dielectric.get_tensor(1.5, magnetization=m)[0], expected)
+    # the magnetic linear dichroism scales with the density as the gyrotropic part
+    for model in ("density", "photoelastic"):
+        dielectric.strain_model = model
+        strained = dielectric.get_tensor(1.5, strain=0.1, magnetization=(0, 0, 1))[0]
+        unmagnetized = dielectric.get_tensor(1.5, strain=0.1, magnetization=(0, 0, 0))[0]
+        np.testing.assert_allclose(strained[2, 2] - unmagnetized[2, 2], 2 / 3 * eps_mld / 1.1)
+    # the magnetic optical constants of the gyrotropic part are unchanged
+    without = Dielectric(eps0=dielectric.eps0, eps_mag=dielectric.eps_mag)
+    for magnetization in (None, (0.6, 0.8, 0), m):
+        np.testing.assert_allclose(
+            dielectric.get_delta_beta_mag(1.5, magnetization=magnetization),
+            without.get_delta_beta_mag(1.5, magnetization=magnetization),
+        )
+
+
+def test_has_gain():
+    """negative absorption for a circular mode, if the circular dichroism, i.e.
+    the imaginary part of the gyrotropic part, exceeds the absorption of the
+    non-magnetic part, while its real part, the gyration, gives no gain"""
+    eps0 = np.array([1 + 1e-3j, 1 + 1e-3j, 1 + 1e-3j])
+    eps = gyrotropic_tensor(eps0, [5e-4j, 2e-3j, 2e-3], (0, 0, 1))
+    np.testing.assert_array_equal(has_gain(eps), [False, True, False])
+    # isotropic tensors with absorption, vacuum, and the magnetic linear dichroism of a
+    # smaller absorption difference
+    assert not np.any(has_gain(gyrotropic_tensor(eps0, None, (0, 0, 1), eps_mld=[1e-3j] * 3)))
+    assert not has_gain(np.eye(3))
+    assert has_gain(np.diag([1, 1, 1 - 1e-3j]))
+
+
+def test_dielectric_eps_mld_checks():
+    for kind, value in (("n", 1.5), ("delta_beta", 1e-3), ("voigt", 0.01)):
+        with pytest.raises(ValueError, match="kind 'eps' or 'chi'"):
+            Dielectric(eps_mld=Dispersion.from_array(None, value, kind=kind))
+    with pytest.raises(ValueError, match="kind 'eps' or 'chi'"):
+        Dielectric(eps_mld=Dispersion.from_ref_index(1.5))
+    with pytest.raises(ValueError, match="scalar"):
+        Dielectric(eps_mld=Dispersion.from_array(None, [0.1, 0.2], kind="eps"))
+    with pytest.raises(TypeError, match="eps_mld must be a Dispersion"):
+        Dielectric(eps_mld=0.1)
+    with pytest.raises(ValueError, match="at least one sublattice"):
+        Dielectric(eps_mld=[None, None])
+    with pytest.raises(ValueError, match="mld_coupling must be one of"):
+        Dielectric(eps_mld=MLD, mld_coupling="average")
+    dielectric = Dielectric(eps0=Dispersion.from_ref_index(1.5), eps_mld=MLD)
+    # the coupling "net" of sublattices requires their net magnetization
+    with pytest.raises(ValueError, match="requires their net magnetization"):
+        dielectric.get_tensor(1.5, magnetization=[(0, 0, 1)] * 2)
+    np.testing.assert_allclose(
+        dielectric.get_tensor(1.5, magnetization=[(0, 0, 1)] * 2, net=(0, 0, 1)),
+        dielectric.get_tensor(1.5, magnetization=(0, 0, 1)),
+    )
+
+
+def test_dielectric_mld_display_and_repr():
+    dielectric = Dielectric(eps0=Dispersion.from_ref_index(1.5), eps_mld=MLD)
+    assert "eps_mld=Dispersion(eps=(0.02+0.01j))" in repr(dielectric)
+    assert "mld_coupling" not in repr(dielectric)
+    text = str(dielectric)
+    assert "εᴹᴸᴰ: ε = 0.02 + 0.01i" in text
+    assert "s(η) = 1/(1+η) for ε⁰ and εᴹᴸᴰ" in text
+    dielectric.display_energy = 1.5
+    assert "εᴹᴸᴰ(1.5 eV) = 0.02 + 0.01i" in str(dielectric)
+    # one dispersion per sublattice and their coupling
+    dielectric.eps_mld = [None, MLD]
+    dielectric.mld_coupling = "sublattices"
+    assert "mld_coupling=sublattices" in repr(dielectric)
+    text = str(dielectric)
+    assert "εᴹᴸᴰ₂(1.5 eV) = 0.02 + 0.01i" in text
+    assert "(mld_coupling sublattices)" in text
+    assert r"\varepsilon^\mathrm{MLD}_{2}" in dielectric._repr_latex_()
 
 
 def test_dielectric_eps_mag_kinds():
@@ -711,7 +814,7 @@ def test_dispersion_from_form_factors(iron, tmp_path):
         Dispersion.from_form_factors(henke, molar_mass=None)
     with pytest.raises(ValueError, match="non-magnetic"):
         Dielectric(eps0=eps_mag)
-    with pytest.raises(ValueError, match="atomic form factors"):
+    with pytest.raises(ValueError, match="atomic or MLD form factors"):
         Dielectric(eps0=from_file, eps_mag=from_file)
 
 
@@ -789,13 +892,54 @@ def test_dielectric_tensor_for_array_of_strains(strain_model, kwargs):
         )
 
 
+def test_mld_from_form_factors(mld_form_factor_file):
+    """the magnetic linear dichroism of atoms, tables, and files of MLD form
+    factors, which are accepted only by eps_mld"""
+    cobalt = Atom("Co", mld_form_factor_path=mld_form_factor_file)
+    energy = np.array([725.0, 750.0])
+    chi_mld = cobalt.get_mld_susceptibility(energy, 8900)
+    molar_mass = cobalt.mass_number_a * u.g / u.mol
+    for dispersion in (
+        Dispersion.from_atoms(cobalt, part="mld"),
+        Dispersion.from_form_factors(mld_form_factor_file, molar_mass, part="mld"),
+        Dispersion.from_file(mld_form_factor_file, kind="m2", molar_mass=molar_mass),
+        Dispersion.from_array([700, 750, 800], [0, 2 - 1j, 0], kind="m2", molar_mass=molar_mass),
+    ):
+        np.testing.assert_allclose(dispersion.chi(energy, 8900), chi_mld)
+    # Dielectric.from_atoms with the MLD form factors of the atoms
+    dielectric = Dielectric.from_atoms(cobalt)
+    assert dielectric.eps_mld is not None and dielectric.mld_coupling == "net"
+    np.testing.assert_allclose(dielectric.eps_mld.chi(energy, 8900), chi_mld)
+    assert Dielectric.from_atoms(Atom("Fe")).eps_mld is None
+    # one per sublattice
+    oxygen = Atom("O")
+    dielectric = Dielectric.from_atoms([(cobalt, 1), (oxygen, 1)], sublattices=[0, None])
+    assert dielectric.mld_coupling == "sublattices" and len(dielectric.eps_mld) == 1
+    np.testing.assert_allclose(
+        dielectric.eps_mld[0].chi(energy, 5000),
+        Dispersion.from_atoms([(cobalt, 1), (oxygen, 1)], part="mld").chi(energy, 5000),
+    )
+    # only the matching part of the dielectric accepts the form factors
+    with pytest.raises(ValueError, match="kind 'eps' or 'chi' or by MLD form factors"):
+        Dielectric(eps_mld=Dispersion.from_atoms(Atom("Fe"), part="gyrotropic"))
+    with pytest.raises(ValueError, match="atomic or MLD form factors"):
+        Dielectric(eps_mag=Dispersion.from_atoms(cobalt, part="mld"))
+    with pytest.raises(ValueError, match="MLD form factors"):
+        Dielectric(eps0=Dispersion.from_atoms(cobalt, part="mld"))
+    with pytest.raises(ValueError, match="part must be one of"):
+        Dispersion.from_atoms(cobalt, part="magnetic")
+    assert "MLD form factors of Co" in str(Dielectric.from_atoms(cobalt))
+
+
 def test_dispersion_and_dielectric_from_atoms(iron, unit_cell):
     oxygen = Atom("O")
     energy = np.array([500.0, 710.0, 800.0])
     # a single atom as the layer with this atom
     chi0, chim = iron.get_susceptibility(energy, 7874)
     np.testing.assert_allclose(Dispersion.from_atoms(iron).chi(energy, 7874), chi0)
-    np.testing.assert_allclose(Dispersion.from_atoms(iron, magnetic=True).chi(energy, 7874), chim)
+    np.testing.assert_allclose(
+        Dispersion.from_atoms(iron, part="gyrotropic").chi(energy, 7874), chim
+    )
     # the fractions of a formula unit are not normalized
     np.testing.assert_allclose(
         Dispersion.from_atoms([(iron, 2), (oxygen, 3)]).chi(energy, 5000),

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import numpy as np
 import pytest
 
 from udkm1Dsim import (
@@ -108,6 +109,18 @@ def atom_dysprosium():
         atom_dysprosium.ionicity = 1
     atom_dysprosium.magnetization = {"r": 0.0, "phi": 0.0 * u.deg, "gamma": 0.0 * u.deg}
     return atom_dysprosium
+
+
+# MLD form factors m2 = f_par - f_perp of a triangular resonance at 750 eV
+MLD_TABLE = np.array([[700.0, 0.0, 0.0], [750.0, 2.0, 1.0], [800.0, 0.0, 0.0]])
+
+
+@pytest.fixture(scope="session")
+def mld_form_factor_file(tmp_path_factory):
+    """an .mf2 file of the MLD_TABLE"""
+    path = tmp_path_factory.mktemp("mld") / "test.mf2"
+    np.savetxt(path, MLD_TABLE, header="E (eV)  m2_1  m2_2")
+    return str(path)
 
 
 @pytest.fixture(scope="module")
@@ -319,13 +332,23 @@ def optical_stack(substrate=None, thickness=1):
     return S
 
 
-def magnetic_film(magnetization, num_layers=1, thickness=10 * u.nm, **kwargs):
+GYROTROPIC = Dispersion.from_array([0, 10], [0.6 + 0.2j] * 2, kind="eps")
+
+
+def magnetic_film(
+    magnetization,
+    num_layers=1,
+    thickness=10 * u.nm,
+    eps_mag=GYROTROPIC,
+    eps_mld=None,
+    **kwargs,
+):
     """Fe film with a gyrotropic dielectric at 800 nm of ``num_layers``
-    layers of the ``thickness``"""
+    layers of the ``thickness``, optionally with magnetic linear dichroism
+    ``eps_mld``"""
     fe = Layer("fe", "fe", thickness=thickness, density=7874 * u.kg / u.m**3, **kwargs)
     fe.optical.dielectric = Dielectric(
-        eps0=Dispersion.from_ref_index(2.9 + 3.4j),
-        eps_mag=Dispersion.from_array([0, 10], [0.6 + 0.2j] * 2, kind="eps"),
+        eps0=Dispersion.from_ref_index(2.9 + 3.4j), eps_mag=eps_mag, eps_mld=eps_mld
     )
     fe.magnetization = magnetization
     S = Structure("film")

@@ -11,7 +11,7 @@ import sympy as sp
 from pint.testing import assert_allclose as assert_approx
 from pint.testing import assert_equal
 
-from udkm1Dsim import Atom, Dielectric, Dispersion, Layer, UnitCell, u
+from udkm1Dsim import Atom, Dielectric, Dispersion, Layer, Structure, UnitCell, u
 from udkm1Dsim.structures.dielectric import gyrotropic_tensor
 from udkm1Dsim.structures.parameter_groups import (
     ElasticParameters,
@@ -309,9 +309,10 @@ def test_layer_dielectric_tensor_of_sublattices_without_gyrotropic_part():
     assert np.allclose(layer.get_dielectric_tensor(1.55 * u.eV), 1.5**2 * np.eye(3))
 
 
-def _ferrimagnet(eps_mag, gyrotropy=None):
+def _ferrimagnet(eps_mag, gyrotropy=None, **kwargs):
     """a layer with two antiparallel sublattices of different saturation
-    magnetizations and gyrotropic dispersions"""
+    magnetizations and gyrotropic dispersions, and further inputs of its
+    dielectric, e.g. the magnetic linear dichroism"""
     return Layer(
         "ferri",
         "ferri",
@@ -320,7 +321,7 @@ def _ferrimagnet(eps_mag, gyrotropy=None):
         mag_saturation=[3e5, 1e5] * u.A / u.m,
         magnetization=[(0, 0, 1), (0, 0, -1)],
         dielectric=Dielectric(
-            eps0=Dispersion.from_ref_index(1.5), eps_mag=eps_mag, gyrotropy=gyrotropy
+            eps0=Dispersion.from_ref_index(1.5), eps_mag=eps_mag, gyrotropy=gyrotropy, **kwargs
         ),
     )
 
@@ -364,6 +365,79 @@ def test_gyrotropy_net_and_sublattices():
     np.testing.assert_allclose(eps, gyrotropic_tensor(eps0, [0.1], (0, 0, m_net))[0])
     assert "gyrotropy=net" in repr(layer.optical.dielectric)
     assert "gyrotropy net" in str(layer.optical.dielectric)
+
+
+EPS_MLD = [
+    Dispersion.from_array(None, 0.02, kind="eps"),
+    Dispersion.from_array(None, 0.01j, kind="eps"),
+]
+
+
+def test_mld_net_and_sublattices():
+    """the magnetic linear dichroism couples to the net magnetization or to
+    the magnetizations of the sublattices, e.g. of an antiferromagnet"""
+    eps0 = 1.5**2 * np.eye(3)
+    # the traceless term of a unit magnetization along z
+    zz = np.diag([0, 0, 1]) - np.eye(3) / 3
+    # the weights 3/4 and 1/4 of M_s give the net magnetization (0, 0, 1/2)
+    layer = _ferrimagnet(None, eps_mld=EPS_MLD[0])
+    assert layer.optical.dielectric.mld_coupling == "net"
+    eps = layer.get_dielectric_tensor(1.55 * u.eV)[0]
+    np.testing.assert_allclose(eps, eps0 + 0.02 * 0.25 * zz)
+    # the coupling to the sublattices requires one dispersion per sublattice
+    layer.optical.dielectric.mld_coupling = "sublattices"
+    with pytest.raises(ValueError, match="one magnetic linear dichroic dispersion per"):
+        layer.get_dielectric_tensor(1.55 * u.eV)
+    layer.optical.dielectric.eps_mld = EPS_MLD
+    np.testing.assert_allclose(
+        layer.get_dielectric_tensor(1.55 * u.eV)[0], eps0 + (0.02 + 0.01j) * zz
+    )
+    eps = layer.get_dielectric_tensor(1.55 * u.eV, magnetization=[(0, 0, 1), (1, 0, 0)])[0]
+    np.testing.assert_allclose(
+        eps, eps0 + 0.02 * zz + 0.01j * (np.diag([1, 0, 0]) - np.eye(3) / 3)
+    )
+    with pytest.raises(ValueError, match='Layer .ferri.*mld_coupling "sublattices" requires'):
+        layer.get_dielectric_tensor(1.55 * u.eV, magnetization=(0, 0, 1))
+    # the sum of the dispersions couples to the net magnetization
+    layer.optical.dielectric.mld_coupling = "net"
+    eps = layer.get_dielectric_tensor(1.55 * u.eV)[0]
+    np.testing.assert_allclose(eps, eps0 + (0.02 + 0.01j) * 0.25 * zz)
+
+
+def test_mld_and_gyrotropy_couple_independently():
+    """the gyrotropic part of the net magnetization and the magnetic linear
+    dichroism of the sublattices of an antiferromagnet with equal sublattices,
+    which share the magnetic linear dichroism 0.02"""
+    half = Dispersion.from_array(None, 0.01, kind="eps")
+    layer = _ferrimagnet(EPS_MAG, "net", eps_mld=[half, half], mld_coupling="sublattices")
+    layer.magnetic.mag_saturation = [2e5, 2e5] * u.A / u.m
+    layer.magnetization = [(0, 0.6, 0.8), (0, -0.6, -0.8)]
+    eps = layer.get_dielectric_tensor(1.55 * u.eV)[0]
+    l = np.array([0, 0.6, 0.8])
+    np.testing.assert_allclose(eps, 1.5**2 * np.eye(3) + 0.02 * (np.outer(l, l) - np.eye(3) / 3))
+    # a canted antiferromagnet with the net magnetization (0, 0, 0.8)
+    layer.magnetization = [(0, 0.6, 0.8), (0, -0.6, 0.8)]
+    eps = layer.get_dielectric_tensor(1.55 * u.eV)[0]
+    expected = gyrotropic_tensor([1.5**2], [0.1 + 0.03j], (0, 0, 0.8))[0]
+    expected += 0.02 * (np.diag([0, 0.36, 0.64]) - np.eye(3) / 3)
+    np.testing.assert_allclose(eps, expected)
+    # the magnetic optical constants of the gyrotropic part of the net magnetization
+    np.testing.assert_allclose(
+        layer.get_delta_beta_mag(1.55 * u.eV, magnetization=layer.magnetization),
+        (0.04, -0.012),
+    )
+
+
+def test_mld_enters_the_hash():
+    layer = _ferrimagnet(None)
+    S = Structure("mld")
+    S.add_sub_structure(layer)
+    hashes = {S.get_hash(types=["optical"])}
+    layer.optical.dielectric.eps_mld = EPS_MLD[0]
+    hashes.add(S.get_hash(types=["optical"]))
+    layer.optical.dielectric.mld_coupling = "sublattices"
+    hashes.add(S.get_hash(types=["optical"]))
+    assert len(hashes) == 3
 
 
 def test_delta_beta_mag_of_sublattices():

@@ -50,7 +50,6 @@ from .dielectric import (
     _ATOMIC_SUSCEPTIBILITY_FACTOR,
     Dielectric,
     Dispersion,
-    _Atoms,
     _cartesian_magnetizations,
     _OptPenDepth,
     to_energy,
@@ -243,11 +242,11 @@ class Layer:
         """
         return Dielectric.from_atoms(self._atoms_and_fractions(), fallback=fallback)
 
-    def dispersion_from_atoms(self, magnetic=False):
+    def dispersion_from_atoms(self, part="nonmagnetic"):
         r"""dispersion_from_atoms
 
-        Dispersion of the layer from the atomic or magnetic form factors of
-        its atoms, see :meth:`.Atom.get_susceptibility`. It is evaluated for
+        Dispersion of the layer from the atomic, magnetic, or MLD form
+        factors of its atoms, see :meth:`.Dispersion.from_atoms`. It is evaluated for
         the actual density of the layer and is only defined in the energy
         range of the tabulated form factors, e.g. in the X-ray range.
 
@@ -261,15 +260,15 @@ class Layer:
             )
 
         Args:
-            magnetic (bool, optional): gyrotropic dispersion from the magnetic
-                form factors instead of the non-magnetic one from the atomic
-                form factors. Defaults to False.
+            part (str, optional): part of the dielectric tensor,
+                ``"nonmagnetic"``, ``"gyrotropic"``, or ``"mld"``, see
+                :meth:`.Dispersion.from_atoms`. Defaults to ``"nonmagnetic"``.
 
         Returns:
             dispersion (Dispersion): dispersion from the atoms.
 
         """
-        return _Atoms(self._atoms_and_fractions(), magnetic=magnetic)
+        return Dispersion.from_atoms(self._atoms_and_fractions(), part=part)
 
     def get_absorption_coefficient(self, energy, strain=0.0):
         """get_absorption_coefficient
@@ -362,7 +361,11 @@ class Layer:
         except ValueError as e:
             raise ValueError(f"Layer '{self.id}': {e}") from None
         return self._dielectric_output(
-            "get_delta_beta_mag", energy, strain, magnetization=magnetization
+            "get_delta_beta_mag",
+            energy,
+            strain,
+            magnetization=magnetization,
+            net=self._net_weights() @ magnetization if magnetization.ndim == 2 else None,
         )
 
     def get_dielectric_tensor(self, energy, strain=0.0, magnetization=None, polar=False):
@@ -382,8 +385,10 @@ class Layer:
                 ``(1, 90 * u.deg, 0 * u.deg)``, or a list of the
                 magnetizations of all sublattices. Defaults to the
                 magnetization of the layer. For several sublattices, the
-                ``gyrotropy`` of the dielectric gives their coupling, see
-                :class:`.Dielectric`.
+                ``gyrotropy`` and the ``mld_coupling`` of the dielectric give
+                their coupling, see :class:`.Dielectric`, where the net
+                magnetization is weighted by the saturation magnetization of
+                the sublattices.
             polar (bool, optional): the magnetization is given in polar
                 coordinates. Defaults to False.
 
@@ -403,6 +408,7 @@ class Layer:
                 magnetization,
                 density=self.structural.density.magnitude,
                 polar=polar,
+                net=self._net_weights() @ magnetization if magnetization.ndim == 2 else None,
             )
         except ValueError as e:
             raise ValueError(f"Layer '{self.id}': {e}") from None
@@ -1215,8 +1221,9 @@ class Layer:
 
     def _magnetization_for_dielectric(self, magnetization=None, polar=False):
         """Cartesian magnetization of the dielectric tensor of shape (3,), or
-        (P, 3) for the gyrotropy ``sublattices``, from the given one, a net or
-        one per sublattice, or of the layer, see :class:`.Dielectric`."""
+        (P, 3) for the gyrotropy or mld_coupling ``sublattices``, from the
+        given one, a net or one per sublattice, or of the layer, see
+        :class:`.Dielectric`."""
         if magnetization is None:
             magnetization = self.magnetic.sublattice_magnetizations()
             polar = False
@@ -1231,21 +1238,28 @@ class Layer:
                 )
             magnetization = magnetization[0]
         dielectric = self.optical.dielectric
-        if P == 1 or not dielectric._eps_mag_parts() or not np.any(magnetization):
-            # a single sublattice, or no gyrotropic part
+        gyrotropic = bool(dielectric._eps_mag_parts())
+        dichroic = bool(dielectric._eps_mld_parts())
+        if P == 1 or not (gyrotropic or dichroic) or not np.any(magnetization):
+            # a single sublattice, or no magnetic part
             return magnetization if magnetization.ndim == 1 else np.zeros(3)
         gyrotropy = dielectric.gyrotropy
-        if gyrotropy is None:
+        if gyrotropic and gyrotropy is None:
             raise ValueError(
                 f"The layer has {P:d} magnetic sublattices, whose coupling to the gyrotropic "
                 "part of the dielectric must be chosen by its gyrotropy, either "
                 'layer.optical.dielectric.gyrotropy = "net" for the net magnetization or '
                 '"sublattices" for the magnetization of every sublattice!'
             )
+        couplings = []
+        if gyrotropic and gyrotropy == "sublattices":
+            couplings.append('gyrotropy "sublattices"')
+        if dichroic and dielectric.mld_coupling == "sublattices":
+            couplings.append('mld_coupling "sublattices"')
         if magnetization.ndim == 1:
-            if gyrotropy == "sublattices":
+            if couplings:
                 raise ValueError(
-                    'The gyrotropy "sublattices" requires the magnetizations of all '
+                    f"The {' and '.join(couplings)} requires the magnetizations of all "
                     f"{P:d} sublattices, e.g. a sublattice_magnetization_map, not a net one!"
                 )
             return magnetization
@@ -1254,7 +1268,8 @@ class Layer:
                 f"The layer has {P:d} sublattices, but {len(magnetization):d} magnetizations!"
             )
         magnetization = magnetization[:P]
-        if gyrotropy == "sublattices":
+        if couplings:
+            # the layer passes their net magnetization for a coupling "net"
             return magnetization
         return self._net_weights() @ magnetization
 

@@ -33,18 +33,21 @@ relative permittivity tensor,
 
     \\varepsilon_{ij}(E, \\eta, \\mathbf{m}) = \\varepsilon^0_{ij}(E, \\eta)
     - i \\varepsilon^m(E, \\eta) \\epsilon_{ijk} m_k
+    + \\varepsilon^\\mathrm{MLD}(E, \\eta)
+    \\left(m_i m_j - \\frac{\\delta_{ij}}{3} |\\mathbf{m}|^2\\right)
     + \\frac{\\mathrm{d}\\varepsilon_{ij}}{\\mathrm{d}\\eta} \\eta
 
 with the non-magnetic dielectric function :math:`\\varepsilon^0`, the
 gyrotropic dielectric function :math:`\\varepsilon^m`, which is linear in the
-magnetization :math:`\\mathbf{m}`, and the photoelastic change per strain
-:math:`\\eta`, see :class:`Dielectric` for the strain models and the rotation
-of the crystal by Euler angles.
+magnetization :math:`\\mathbf{m}`, the magnetic linear dichroism
+:math:`\\varepsilon^\\mathrm{MLD}`, which is quadratic in the magnetization,
+and the photoelastic change per strain :math:`\\eta`, see :class:`Dielectric`
+for the strain models and the rotation of the crystal by Euler angles.
 
 A dispersion does not know, whether it is used for the diagonal, non-magnetic
-part or the off-diagonal, gyrotropic part of the dielectric tensor. Hence, it
+part or the magnetic parts of the dielectric tensor. Hence, it
 is evaluated with the vacuum contribution of its part, which is :math:`1` for
-the non-magnetic and :math:`0` for the gyrotropic part, e.g. for the
+the non-magnetic and :math:`0` for the magnetic parts, e.g. for the
 conversion of a susceptibility :math:`\\chi = \\varepsilon - 1` and for the sum
 of dispersions.
 
@@ -54,7 +57,7 @@ the refractive index is :math:`n = n' + i\\kappa` with :math:`\\kappa > 0` and
 
 """
 
-__all__ = ["Dispersion", "Dielectric", "gyrotropic_tensor", "euler_matrix"]
+__all__ = ["Dispersion", "Dielectric", "gyrotropic_tensor", "euler_matrix", "has_gain"]
 
 __docformat__ = "restructuredtext"
 
@@ -208,16 +211,29 @@ def euler_matrix(theta, phi, psi):
     return rot_z(phi) @ rot_x @ rot_z(psi)
 
 
-def gyrotropic_tensor(eps0, eps_mag, magnetization, polar=False):
+def gyrotropic_tensor(eps0, eps_mag, magnetization, polar=False, eps_mld=None):
     r"""gyrotropic_tensor
 
     Complete dielectric tensor of a gyrotropic medium, i.e. the sum of the
     non-magnetic part :math:`\varepsilon^0` and the antisymmetric magnetic part
     of the strength :math:`\varepsilon^m`, which is linear in the magnetization
-    :math:`\mathbf{m}`, following :cite:t:`elzo2012`:
+    :math:`\mathbf{m}`, following :cite:t:`elzo2012`, and optionally the
+    symmetric magnetic linear dichroism :math:`\varepsilon^\mathrm{MLD}`,
+    which is quadratic in the magnetization:
 
     .. math:: \varepsilon_{ij} = \varepsilon^0_{ij}
         - i \varepsilon^m \epsilon_{ijk} m_k
+        + \varepsilon^\mathrm{MLD}
+        \left(m_i m_j - \frac{\delta_{ij}}{3} |\mathbf{m}|^2\right)
+
+    Hence, :math:`\varepsilon^\mathrm{MLD} = \varepsilon_\parallel -
+    \varepsilon_\perp` is the difference of the dielectric functions for the
+    electric field parallel and perpendicular to a unit magnetization, while
+    the traceless term keeps the average of all directions, i.e. the
+    isotropic :math:`\varepsilon^0` of a polycrystalline or demagnetized
+    sample, with :math:`\varepsilon_\parallel = \varepsilon^0 + \frac{2}{3}
+    \varepsilon^\mathrm{MLD}` and :math:`\varepsilon_\perp = \varepsilon^0 -
+    \frac{1}{3} \varepsilon^\mathrm{MLD}`.
 
     Args:
         eps0 (ndarray[complex]): non-magnetic dielectric function of shape
@@ -231,6 +247,9 @@ def gyrotropic_tensor(eps0, eps_mag, magnetization, polar=False):
             angle Quantities, e.g. ``(1, 90 * u.deg, 0 * u.deg)``.
         polar (bool, optional): the magnetization is given in polar
             coordinates. Defaults to False.
+        eps_mld (ndarray[complex], optional): magnetic linear dichroism
+            :math:`\varepsilon^\mathrm{MLD}` per squared unit magnetization of
+            shape (M,) or (..., M). Defaults to none.
 
     Returns:
         eps (ndarray[complex]): dielectric tensor of shape (..., M, 3, 3).
@@ -238,34 +257,90 @@ def gyrotropic_tensor(eps0, eps_mag, magnetization, polar=False):
     """
     eps = _to_tensor(np.asarray(eps0, dtype=complex)).copy()
     U = _cartesian_magnetization(magnetization, polar)
-    if eps_mag is None or not np.any(U):
+    if not np.any(U):
         return eps
-    mag = np.asarray(eps_mag, dtype=complex)
-    eps = np.broadcast_to(eps, np.broadcast_shapes(eps.shape, mag.shape + (3, 3))).copy()
-    eps[..., 0, 1] += -1j * U[2] * mag
-    eps[..., 0, 2] += 1j * U[1] * mag
-    eps[..., 1, 0] += 1j * U[2] * mag
-    eps[..., 1, 2] += -1j * U[0] * mag
-    eps[..., 2, 0] += -1j * U[1] * mag
-    eps[..., 2, 1] += 1j * U[0] * mag
+    if eps_mag is not None:
+        mag = np.asarray(eps_mag, dtype=complex)
+        eps = np.broadcast_to(eps, np.broadcast_shapes(eps.shape, mag.shape + (3, 3))).copy()
+        eps[..., 0, 1] += -1j * U[2] * mag
+        eps[..., 0, 2] += 1j * U[1] * mag
+        eps[..., 1, 0] += 1j * U[2] * mag
+        eps[..., 1, 2] += -1j * U[0] * mag
+        eps[..., 2, 0] += -1j * U[1] * mag
+        eps[..., 2, 1] += 1j * U[0] * mag
+    if eps_mld is not None:
+        eps = _add_mld(eps, eps_mld, np.outer(U, U))
     return eps
 
 
-def atoms_susceptibility(atoms, energy, density, magnetic=False, select=None):
+def has_gain(eps, rtol=1e-10):
+    r"""has_gain
+
+    Photon energies, at which a dielectric tensor has a negative absorption,
+    i.e. gain, for any polarization, which is the case if its anti-Hermitian
+    part :math:`(\varepsilon - \varepsilon^\dagger) / 2i` has a negative
+    eigenvalue, e.g. for a gyrotropic part from magnetic form factors, which
+    exceeds the absorption of the atomic form factors at an absorption edge.
+
+    Args:
+        eps (ndarray[complex]): dielectric tensor of shape (..., 3, 3).
+        rtol (float, optional): tolerance of the eigenvalues relative to the
+            largest element of the tensor. Defaults to 1e-10.
+
+    Returns:
+        gain (ndarray[bool]): true for gain, of shape (...).
+
+    """
+    eps = np.asarray(eps, dtype=complex)
+    absorptive = (eps - np.conj(np.swapaxes(eps, -1, -2))) / 2j
+    lowest = np.linalg.eigvalsh(absorptive)[..., 0]
+    scale = np.max(np.abs(eps), axis=(-2, -1))
+    return lowest < -rtol * scale
+
+
+def _add_mld(eps, eps_mld, mm):
+    """dielectric tensor with the magnetic linear dichroism eps_mld of shape
+    (..., M) times the traceless part of the symmetric tensor mm of shape
+    (3, 3), e.g. of the dyadic product of a magnetization"""
+    mm = np.asarray(mm, dtype=float)
+    mld = np.asarray(eps_mld, dtype=complex)[..., np.newaxis, np.newaxis]
+    return eps + mld * (mm - np.trace(mm) / 3 * np.eye(3))
+
+
+_PARTS = ("nonmagnetic", "gyrotropic", "mld")
+# kinds of the form factors of the parts
+_PART_KINDS = {"nonmagnetic": "f", "gyrotropic": "m", "mld": "m2"}
+_KIND_PARTS = {kind: part for part, kind in _PART_KINDS.items()}
+# labels of the form factors of the parts, e.g. in the hash of their repr
+_PART_LABELS = {
+    "nonmagnetic": "atomic form factors",
+    "gyrotropic": "magnetic form factors",
+    "mld": "MLD form factors",
+}
+
+
+def _check_part(part):
+    if part not in _PARTS:
+        raise ValueError(f"part must be one of {_PARTS}, not {part!r}!")
+    return part
+
+
+def atoms_susceptibility(atoms, energy, density, part="nonmagnetic", select=None):
     r"""atoms_susceptibility
 
-    Non-magnetic or gyrotropic susceptibility of atoms with the given number
-    fractions and mass density :math:`\rho`, see
-    :meth:`.Atom.get_susceptibility`. For several atoms, their mass numbers
-    :math:`A` and form factors are averaged by their fractions as for an
-    :class:`.AtomMixed`.
+    Non-magnetic, gyrotropic, or magnetic linear dichroic susceptibility of
+    atoms with the given number fractions and mass density :math:`\rho`, see
+    :meth:`.Atom.get_susceptibility` and :meth:`.Atom.get_mld_susceptibility`.
+    For several atoms, their mass numbers :math:`A` and form factors are
+    averaged by their fractions as for an :class:`.AtomMixed`.
 
     Args:
         atoms (list[tuple[Atom, float]]): atoms and their number fractions.
         energy (ndarray[float]): photon energies (eV).
         density (float): mass density (kg/m³).
-        magnetic (bool, optional): gyrotropic instead of the non-magnetic
-            susceptibility. Defaults to False.
+        part (str, optional): part of the dielectric tensor: ``"nonmagnetic"``
+            from the atomic, ``"gyrotropic"`` from the magnetic, or ``"mld"``
+            from the MLD form factors. Defaults to ``"nonmagnetic"``.
         select (tuple[int], optional): indices of the atoms, whose form
             factors contribute, e.g. of a magnetic sublattice, while the mass
             numbers of all atoms give their number density. Defaults to all.
@@ -279,12 +354,15 @@ def atoms_susceptibility(atoms, energy, density, magnetic=False, select=None):
     if mass_number == 0:
         return np.zeros_like(energy, dtype=complex)
     selected = atoms if select is None else [atoms[i] for i in select]
-    if magnetic:
-        f = sum(fraction * atom.get_magnetic_form_factor(energy) for atom, fraction in selected)
-        sign = 1
-    else:
-        f = sum(fraction * atom.get_atomic_form_factor(energy) for atom, fraction in selected)
-        sign = -1
+    getter = {
+        "nonmagnetic": "get_atomic_form_factor",
+        "gyrotropic": "get_magnetic_form_factor",
+        "mld": "get_mld_form_factor",
+    }[_check_part(part)]
+    f = sum(fraction * getattr(atom, getter)(energy) for atom, fraction in selected)
+    # the magnetic form factors have the opposite sign of the atomic ones,
+    # while the MLD form factors are differences of atomic ones
+    sign = 1 if part == "gyrotropic" else -1
     molar_density = density / 1000 / mass_number
     return sign * _ATOMIC_SUSCEPTIBILITY_FACTOR / energy**2 * molar_density * f
 
@@ -490,25 +568,26 @@ class Dispersion:
                 constant :math:`Q` of the gyrotropic part with
                 :math:`\\varepsilon^m = \\varepsilon_{xx} Q`. For the
                 gyrotropic part, ``eps`` and ``chi`` are the same. Moreover,
-                ``f`` and ``m`` for the atomic and magnetic form factors
-                :math:`f_1 - i f_2` and :math:`m_1 - i m_2` per formula unit
-                with the ``molar_mass``, see :meth:`from_form_factors`.
+                ``f``, ``m``, and ``m2`` for the atomic, magnetic, and MLD
+                form factors :math:`f_1 - i f_2`, :math:`m_1 - i m_2`, and
+                :math:`m^{(2)}_1 - i m^{(2)}_2` per formula unit with the
+                ``molar_mass``, see :meth:`from_form_factors`.
                 Defaults to ``eps``.
             molar_mass (float, Quantity, optional): molar mass of a formula
-                unit for the kinds ``f`` and ``m``, where floats are taken in
-                (g/mol).
+                unit for the kinds ``f``, ``m``, and ``m2``, where floats are
+                taken in (g/mol).
 
         Returns:
             dispersion (Dispersion): dispersion.
 
         """
-        if kind in ("f", "m"):
+        if kind in _KIND_PARTS:
             if x is None or np.ndim(x) == 0:
                 raise ValueError("Form factors must be tabulated for the photon energies!")
-            return _FormFactors(SpectralTable(x, values), molar_mass, magnetic=kind == "m")
+            return _FormFactors(SpectralTable(x, values), molar_mass, part=_KIND_PARTS[kind])
         if kind not in ("eps", "n", "delta_beta", "chi", "voigt"):
             raise ValueError(
-                "kind must be one of 'eps', 'n', 'delta_beta', 'chi', 'voigt', 'f', or 'm'!"
+                "kind must be one of 'eps', 'n', 'delta_beta', 'chi', 'voigt', 'f', 'm', or 'm2'!"
             )
         values = np.asarray(values, dtype=complex)
         constant = x is None or np.ndim(x) == 0
@@ -580,22 +659,23 @@ class Dispersion:
             filename (str): path of the file.
             x_unit (str, optional): unit of the spectral axis, e.g. ``um``,
                 ``nm``, ``eV``, ``THz``, or ``1/cm``. Defaults to ``eV`` for
-                the kinds ``delta_beta``, ``f``, and ``m`` of X-ray tables and
-                to ``um`` else.
+                the kinds ``delta_beta``, ``f``, ``m``, and ``m2`` of X-ray
+                tables and to ``um`` else.
             kind (str, optional): ``n`` for the refractive index, ``eps`` for
                 the dielectric function, ``delta_beta`` for the columns
                 :math:`\\delta` and :math:`\\beta` of the refractive index
                 :math:`n = 1 - \\delta + i\\beta`, e.g. of the tables of
                 `CXRO <https://henke.lbl.gov/optical_constants/>`_, ``chi``
-                for the susceptibility, or ``f`` and ``m`` for the columns
-                :math:`f_1, f_2` or :math:`m_1, m_2` of atomic or magnetic
-                form factors, e.g. of ``.cf``, ``.nff``, or ``.mf`` files, see
-                :meth:`from_form_factors`. Defaults to ``n``.
+                for the susceptibility, or ``f``, ``m``, and ``m2`` for the
+                columns :math:`f_1, f_2`, :math:`m_1, m_2`, or
+                :math:`m^{(2)}_1, m^{(2)}_2` of atomic, magnetic, or MLD form
+                factors, e.g. of ``.cf``, ``.nff``, ``.mf``, or ``.mf2``
+                files, see :meth:`from_form_factors`. Defaults to ``n``.
             delimiter (str, optional): column delimiter, by default white
                 space or a comma.
             molar_mass (float, Quantity, optional): molar mass of a formula
-                unit for the kinds ``f`` and ``m``, where floats are taken in
-                (g/mol).
+                unit for the kinds ``f``, ``m``, and ``m2``, where floats are
+                taken in (g/mol).
 
         Returns:
             dispersion (Dispersion): dispersion.
@@ -609,9 +689,9 @@ class Dispersion:
             "molar_mass": molar_mass,
         }
         if x_unit is None:
-            x_unit = "eV" if kind in ("delta_beta", "f", "m") else "um"
+            x_unit = "eV" if kind in ("delta_beta",) + tuple(_KIND_PARTS) else "um"
         data = read_columns(filename, delimiter)
-        if kind in ("f", "m"):
+        if kind in _KIND_PARTS:
             table = SpectralTable.from_columns(
                 data,
                 x_unit=x_unit,
@@ -619,7 +699,7 @@ class Dispersion:
                 invalid_below=_INVALID_FORM_FACTOR,
                 source=os.path.basename(str(filename)),
             )
-            dispersion = _FormFactors(table, molar_mass, magnetic=kind == "m")
+            dispersion = _FormFactors(table, molar_mass, part=_KIND_PARTS[kind])
         else:
             data = data[~np.isnan(data[:, 1:3]).any(axis=1)]
             values = data[:, 1] + 1j * data[:, 2]
@@ -629,19 +709,21 @@ class Dispersion:
         return dispersion
 
     @classmethod
-    def from_form_factors(cls, filename, molar_mass, magnetic=False, x_unit="eV"):
+    def from_form_factors(cls, filename, molar_mass, part="nonmagnetic", x_unit="eV"):
         r"""from_form_factors
 
-        Dispersion from tabulated atomic or magnetic form factors per formula
-        unit, e.g. of ``.cf``, ``.nff``, or ``.mf`` files of an element or a
-        compound, which are evaluated for the density :math:`\rho` of the
-        layer with the number density :math:`n_a = \rho / M` of the formula
-        units for their molar mass :math:`M`:
+        Dispersion from tabulated atomic, magnetic, or MLD form factors per
+        formula unit, e.g. of ``.cf``, ``.nff``, ``.mf``, or ``.mf2`` files of
+        an element or a compound, which are evaluated for the density
+        :math:`\rho` of the layer with the number density
+        :math:`n_a = \rho / M` of the formula units for their molar mass
+        :math:`M`:
 
         .. math::
 
             \varepsilon^0 = 1 - \frac{r_e \lambda^2}{\pi} n_a f, \quad
-            \varepsilon^m = \frac{r_e \lambda^2}{\pi} n_a m
+            \varepsilon^m = \frac{r_e \lambda^2}{\pi} n_a m, \quad
+            \varepsilon^\mathrm{MLD} = -\frac{r_e \lambda^2}{\pi} n_a m^{(2)}
 
         The same files are read by :class:`.Atom`, see
         :meth:`.Layer.dispersion_from_atoms` for the dispersion from the atoms
@@ -649,12 +731,15 @@ class Dispersion:
 
         Args:
             filename (str): path of the file with the columns of the photon
-                energy, :math:`f_1`, and :math:`f_2` or :math:`m_1` and
-                :math:`m_2`.
+                energy and the real and the negative imaginary part, e.g.
+                :math:`f_1` and :math:`f_2`.
             molar_mass (float, Quantity): molar mass of a formula unit, where
                 floats are taken in g/mol.
-            magnetic (bool, optional): magnetic instead of atomic form factors.
-                Defaults to False.
+            part (str, optional): part of the dielectric tensor:
+                ``"nonmagnetic"`` from atomic, ``"gyrotropic"`` from magnetic,
+                or ``"mld"`` from MLD form factors, see
+                :meth:`.Atom.get_mld_form_factor`. Defaults to
+                ``"nonmagnetic"``.
             x_unit (str, optional): unit of the spectral axis. Defaults to eV.
 
         Returns:
@@ -662,7 +747,7 @@ class Dispersion:
 
         """
         return cls.from_file(
-            filename, x_unit=x_unit, kind="m" if magnetic else "f", molar_mass=molar_mass
+            filename, x_unit=x_unit, kind=_PART_KINDS[_check_part(part)], molar_mass=molar_mass
         )
 
     @classmethod
@@ -796,12 +881,13 @@ class Dispersion:
         return _MassAttenuation(x, mass_attenuation)
 
     @classmethod
-    def from_atoms(cls, atoms, magnetic=False):
+    def from_atoms(cls, atoms, part="nonmagnetic"):
         r"""from_atoms
 
-        Dispersion from the atomic or magnetic form factors of atoms, which
-        are evaluated for the density :math:`\rho` of the layer, see
-        :meth:`.Atom.get_susceptibility`. For several atoms, their mass
+        Dispersion from the atomic, magnetic, or MLD form factors of atoms,
+        which are evaluated for the density :math:`\rho` of the layer, see
+        :meth:`.Atom.get_susceptibility` and
+        :meth:`.Atom.get_mld_susceptibility`. For several atoms, their mass
         numbers and form factors are averaged by their number fractions as
         for an :class:`.AtomMixed`, e.g. the fractions of a formula unit:
 
@@ -809,20 +895,23 @@ class Dispersion:
 
             Dispersion.from_atoms(Fe)
             Dispersion.from_atoms([(Fe, 2), (O, 3)])
-            Dispersion.from_atoms(Fe, magnetic=True)
+            Dispersion.from_atoms(Fe, part="gyrotropic")
+            Dispersion.from_atoms(Co, part="mld")
 
         Args:
             atoms (Atom, AtomMixed, list[tuple[Atom, float]]): atom or atoms
                 and their number fractions.
-            magnetic (bool, optional): gyrotropic dispersion from the
-                magnetic form factors instead of the non-magnetic one from the
-                atomic form factors. Defaults to False.
+            part (str, optional): part of the dielectric tensor: the
+                non-magnetic dispersion ``"nonmagnetic"`` from the atomic, the
+                gyrotropic one ``"gyrotropic"`` from the magnetic, or the
+                magnetic linear dichroism ``"mld"`` from the MLD form factors.
+                Defaults to ``"nonmagnetic"``.
 
         Returns:
             dispersion (Dispersion): dispersion.
 
         """
-        return _Atoms(_atoms_and_fractions(atoms), magnetic=magnetic)
+        return _Atoms(_atoms_and_fractions(atoms), part=_check_part(part))
 
 
 def _atoms_and_fractions(atoms):
@@ -975,22 +1064,23 @@ class _Table(Dispersion):
 
 
 class _FormFactors(Dispersion):
-    """Dispersion from tabulated atomic or magnetic form factors per formula
-    unit with the given molar mass, which are the susceptibilities of the
-    non-magnetic or gyrotropic part for the density of the layer."""
+    """Dispersion from tabulated atomic, magnetic, or MLD form factors per
+    formula unit with the given molar mass, which are the susceptibilities of
+    the non-magnetic, gyrotropic, or magnetic linear dichroic part for the
+    density of the layer."""
 
-    def __init__(self, table, molar_mass, magnetic=False):
+    def __init__(self, table, molar_mass, part="nonmagnetic"):
         if molar_mass is None:
             raise ValueError("Form factors require the molar_mass of their formula unit!")
         if isinstance(molar_mass, u.Quantity):
             molar_mass = molar_mass.to("g/mol").magnitude
         self._table = table
         self._molar_mass = float(molar_mass)
-        self._magnetic = magnetic
+        self._part = _check_part(part)
 
     @property
     def kinds(self):
-        return {"m" if self._magnetic else "f"}
+        return {_PART_KINDS[self._part]}
 
     @property
     def needs_density(self):
@@ -1006,7 +1096,7 @@ class _FormFactors(Dispersion):
                 "A Dispersion from form factors requires the density of its layer, "
                 "e.g. by Layer.get_dielectric_tensor()!"
             )
-        sign = 1 if self._magnetic else -1
+        sign = 1 if self._part == "gyrotropic" else -1
         molar_density = density / 1000 / self._molar_mass
         chi = (
             sign * _ATOMIC_SUSCEPTIBILITY_FACTOR / energy**2 * molar_density * self._table(energy)
@@ -1014,7 +1104,7 @@ class _FormFactors(Dispersion):
         return chi + vacuum
 
     def __repr__(self):
-        kind = "magnetic form factors" if self._magnetic else "atomic form factors"
+        kind = _PART_LABELS[self._part]
         lo, hi = self.energy_range
         source = f", source={self._table.source}" if self._table.source else ""
         return (
@@ -1023,7 +1113,7 @@ class _FormFactors(Dispersion):
         )
 
     def _label(self):
-        kind = "magnetic form factors" if self._magnetic else "atomic form factors"
+        kind = _PART_LABELS[self._part]
         lo, hi = self.energy_range
         source = f" ({self._table.source})" if self._table.source else ""
         return (
@@ -1033,12 +1123,13 @@ class _FormFactors(Dispersion):
 
 
 class _Atoms(Dispersion):
-    """Dispersion from the atomic or magnetic form factors of atoms, which
-    are the susceptibilities of the non-magnetic or gyrotropic part."""
+    """Dispersion from the atomic, magnetic, or MLD form factors of atoms,
+    which are the susceptibilities of the non-magnetic, gyrotropic, or
+    magnetic linear dichroic part."""
 
-    def __init__(self, atoms, magnetic=False, select=None):
+    def __init__(self, atoms, part="nonmagnetic", select=None):
         self._atoms = [(atom, float(fraction)) for atom, fraction in atoms]
-        self._magnetic = magnetic
+        self._part = _check_part(part)
         # indices of the contributing atoms, e.g. of a sublattice
         self._select = None if select is None else tuple(int(i) for i in select)
 
@@ -1050,20 +1141,23 @@ class _Atoms(Dispersion):
 
     @property
     def kinds(self):
-        return {"chi"}
+        # the form factors of the part, so that only the matching part of a
+        # Dielectric accepts them
+        return {_PART_KINDS[self._part]}
 
     @property
     def needs_density(self):
         return True
 
+    def _prefix(self):
+        """prefix of the form factors of the part"""
+        return {"nonmagnetic": "atomic", "gyrotropic": "magnetic", "mld": "mld"}[self._part]
+
     @property
     def energy_range(self):
         lo, hi = -np.inf, np.inf
         for atom, _ in self._selected():
-            if self._magnetic:
-                a_lo, a_hi = atom.magnetic_form_factor_range
-            else:
-                a_lo, a_hi = atom.atomic_form_factor_range
+            a_lo, a_hi = getattr(atom, f"{self._prefix()}_form_factor_range")
             lo, hi = max(lo, a_lo), min(hi, a_hi)
         return lo, hi
 
@@ -1079,7 +1173,7 @@ class _Atoms(Dispersion):
         chi = np.full(energy.shape, np.nan, dtype=complex)
         if np.any(defined):
             chi[defined] = atoms_susceptibility(
-                self._atoms, energy[defined], density, self._magnetic, self._select
+                self._atoms, energy[defined], density, self._part, self._select
             )
         return chi + vacuum
 
@@ -1087,14 +1181,10 @@ class _Atoms(Dispersion):
         atoms = ", ".join(f"{atom.id}: {fraction:.4g}" for atom, fraction in self._atoms)
         tables = []
         for atom, _ in self._atoms:
-            coeff = (
-                atom.magnetic_form_factor_coeff
-                if self._magnetic
-                else (atom.atomic_form_factor_coeff)
-            )
+            coeff = getattr(atom, f"{self._prefix()}_form_factor_coeff")
             if coeff is not None:
                 tables.append(np.asarray(coeff))
-        kind = "magnetic form factors" if self._magnetic else "atomic form factors"
+        kind = _PART_LABELS[self._part]
         select = "" if self._select is None else f", select={list(self._select)}"
         return f"Dispersion({kind} of {atoms}{select}, md5={_md5(*tables)})"
 
@@ -1113,7 +1203,7 @@ class _Atoms(Dispersion):
                 names.append(f"{round(count)}×{name}")
             else:
                 names.append(f"{name} ({fraction:.3g})")
-        kind = "magnetic form factors" if self._magnetic else "atomic form factors"
+        kind = _PART_LABELS[self._part]
         lo, hi = self.energy_range
         energies = (
             "" if not np.isfinite(lo) else (f" from {_format_energy(lo)} to {_format_energy(hi)}")
@@ -1438,15 +1528,25 @@ class Dielectric(Parameter):
     given by a :class:`Dispersion` for the non-magnetic dielectric function
     :math:`\varepsilon^0` in ``eps0``, an optional scalar :class:`Dispersion`
     for the gyrotropic dielectric function :math:`\varepsilon^m` in
-    ``eps_mag``, and the dependence on the strain :math:`\eta`:
+    ``eps_mag``, an optional scalar :class:`Dispersion` for the magnetic
+    linear dichroism :math:`\varepsilon^\mathrm{MLD}` in ``eps_mld``, and the
+    dependence on the strain :math:`\eta`:
 
     .. math::
 
         \varepsilon_{ij}(E, \eta, \mathbf{m}) = \varepsilon^0_{ij}(E, \eta)
         - i \varepsilon^m(E, \eta) \epsilon_{ijk} m_k
+        + \varepsilon^\mathrm{MLD}(E, \eta)
+        \left(m_i m_j - \frac{\delta_{ij}}{3} |\mathbf{m}|^2\right)
         + \frac{\mathrm{d}\varepsilon_{ij}}{\mathrm{d}\eta} \eta
 
-    i.e. the non-magnetic, the magnetic, and the photoelastic term. The strain
+    i.e. the non-magnetic, the gyrotropic, the magnetic linear dichroic, and
+    the photoelastic term. The gyrotropic term gives the magnetic circular
+    dichroism and birefringence, e.g. XMCD and the magneto-optical Kerr and
+    Faraday effects, while the term quadratic in the magnetization gives the
+    magnetic linear dichroism and birefringence, e.g. XMLD and the Voigt
+    effect, which is even in the magnetization. Only the Berreman formalisms
+    support it, see :class:`.BerremanElzo` and :class:`.BerremanStepanov`. The strain
     model gives the dependence on the strain :math:`\eta` with the scaling
     :math:`s(\eta) = 1/(1+\eta)` of the susceptibilities with the density of
     the layer:
@@ -1458,26 +1558,29 @@ class Dielectric(Parameter):
     * ``density``: both susceptibilities scale with the density, i.e.
       :math:`\varepsilon^0_{ij}(E, \eta) = \delta_{ij}
       + s(\eta) (\varepsilon^0_{ij}(E) - \delta_{ij})` and
-      :math:`\varepsilon^m(E, \eta) = s(\eta) \varepsilon^m(E)`, without
+      :math:`\varepsilon^m(E, \eta) = s(\eta) \varepsilon^m(E)`, as well as
+      :math:`\varepsilon^\mathrm{MLD}`, without
       photoelastic term, e.g. for the dielectric tensor from the atomic form factors.
     * ``photoelastic``: the photoelastic term is added with the measured,
       total change per strain ``deps_dstrain``, e.g. given by the
       photoelastic coefficients, which already includes the change of the
       density. Hence, the non-magnetic part is not scaled, i.e.
       :math:`\varepsilon^0_{ij}(E, \eta) = \varepsilon^0_{ij}(E)`, while the
-      gyrotropic part still scales with the density,
-      :math:`\varepsilon^m(E, \eta) = s(\eta) \varepsilon^m(E)`.
+      magnetic parts still scale with the density,
+      :math:`\varepsilon^m(E, \eta) = s(\eta) \varepsilon^m(E)` and
+      :math:`\varepsilon^\mathrm{MLD}(E, \eta) = s(\eta) \varepsilon^\mathrm{MLD}(E)`.
 
     The non-magnetic part is given in the frame of the crystal, which is
     rotated into the frame of the sample, i.e. with :math:`z` along the
     surface normal, by the z-x-z ``euler_angles``
     :math:`(\theta, \phi, \psi)`, see :func:`euler_matrix`:
     :math:`\varepsilon^0 = R \varepsilon^{0\prime} R^T`. The magnetization of
-    the layer and the photoelastic change ``deps_dstrain`` are given in the
-    frame of the sample and are not rotated. The ``azimuth`` of the
-    multilayer formalisms, i.e. of the plane of incidence relative to the
-    fixed sample, rotates the whole tensor of all layers, including the
-    magnetization, see :attr:`.MultilayerScattering.azimuth`.
+    the layer, and thus both magnetic parts, and the photoelastic change
+    ``deps_dstrain`` are given in the frame of the sample and are not
+    rotated. The ``azimuth`` of the multilayer formalisms, i.e. of the plane
+    of incidence relative to the fixed sample, rotates the whole tensor of
+    all layers, including the magnetization, see
+    :attr:`.MultilayerScattering.azimuth`.
 
     The dielectric tensor is calculated by :meth:`get_tensor` or
     :meth:`.Layer.get_dielectric_tensor` for the actual photon energies,
@@ -1524,6 +1627,45 @@ class Dielectric(Parameter):
             Both are approximations, and a layer with several sublattices
             raises an error until one of them is chosen. For a single
             sublattice, it has no effect. Defaults to None.
+        eps_mld (Dispersion, list[Dispersion], optional): scalar dispersion of
+            the magnetic linear dichroism :math:`\varepsilon^\mathrm{MLD} =
+            \varepsilon_\parallel - \varepsilon_\perp` per squared unit
+            magnetization, i.e. the difference of the dielectric functions for
+            the electric field parallel and perpendicular to the
+            magnetization, of kind ``eps`` or ``chi``, which are the same for
+            this difference, or a list of them with one entry per magnetic
+            sublattice of the layer, where None marks a sublattice without
+            magnetic linear dichroism, see ``mld_coupling``. For X-rays with
+            :math:`n = 1 - \delta + i\beta`, it is approximately
+            :math:`-2 (\delta_\parallel - \delta_\perp) + 2i (\beta_\parallel -
+            \beta_\perp)`. The term is traceless, so that ``eps0`` is the
+            average of all directions, e.g. of tabulated atomic form factors
+            or of a demagnetized sample, and a reduced magnetization does not
+            change the trace. Hence, :math:`\varepsilon_\parallel =
+            \varepsilon^0 + \frac{2}{3}\varepsilon^\mathrm{MLD}` and
+            :math:`\varepsilon_\perp = \varepsilon^0 -
+            \frac{1}{3}\varepsilon^\mathrm{MLD}` for a unit magnetization. The
+            anisotropic magnetic linear dichroism of crystals, which depends
+            on the direction of the magnetization relative to the crystal
+            axes, is not included.
+        mld_coupling (str, optional): coupling of the magnetic linear
+            dichroism to the magnetization of a layer with several magnetic
+            sublattices:
+
+            * ``"net"``: the sum of the dispersions
+              :math:`\sum_a \varepsilon^\mathrm{MLD}_a` couples to the net
+              magnetization, as for the ``gyrotropy`` ``"net"``.
+            * ``"sublattices"``: the dispersion of every sublattice couples to
+              its own magnetization, i.e. to the traceless part of
+              :math:`\sum_a \varepsilon^\mathrm{MLD}_a m_{a,i} m_{a,j}`, e.g.
+              for antiferromagnets, whose net magnetization vanishes. It
+              requires one dispersion per sublattice, e.g. by
+              :meth:`from_atoms` with the ``sublattices`` of the atoms, so
+              that two equal, antiparallel sublattices of the dispersions
+              :math:`\varepsilon^\mathrm{MLD} / 2` couple to
+              :math:`l_i l_j` of their Néel vector :math:`\mathbf{l}`.
+
+            For a single sublattice, it has no effect. Defaults to ``"net"``.
 
     """
 
@@ -1537,18 +1679,31 @@ class Dielectric(Parameter):
         deps_dstrain=0.0,
         euler_angles=None,
         gyrotropy=None,
+        eps_mld=None,
+        mld_coupling="net",
         name="",
         symbol=r"\varepsilon",
     ):
         self._eps0 = None
         self._eps_mag = None
         self._gyrotropy = None
+        self._eps_mld = None
+        self._mld_coupling = "net"
         self._strain_model = "density"
         self._deps_dstrain = 0.0
         self._euler_angles = None
         self._display_energy = None
         super().__init__("", magnitude=None, name=name, symbol=symbol)
-        self._set_fields(eps0, eps_mag, strain_model, deps_dstrain, euler_angles, gyrotropy)
+        self._set_fields(
+            eps0,
+            eps_mag,
+            strain_model,
+            deps_dstrain,
+            euler_angles,
+            gyrotropy,
+            eps_mld,
+            mld_coupling,
+        )
 
     @classmethod
     def from_atoms(cls, atoms, fallback=None, sublattices=None):
@@ -1556,8 +1711,9 @@ class Dielectric(Parameter):
 
         Dielectric from atoms with the non-magnetic dispersion from their
         atomic form factors, the gyrotropic dispersion from their magnetic
-        form factors, if any is tabulated, and the strain model ``density``,
-        see :meth:`Dispersion.from_atoms`:
+        form factors and the magnetic linear dichroism from their MLD form
+        factors, if any are tabulated, and the strain model ``density``, see
+        :meth:`Dispersion.from_atoms`:
 
         .. code-block:: python
 
@@ -1567,10 +1723,11 @@ class Dielectric(Parameter):
             # one gyrotropic dispersion per magnetic sublattice
             Dielectric.from_atoms([(Fe, 0.75), (Gd, 0.25)], sublattices=[0, 1])
 
-        With the ``sublattices`` of the atoms, the gyrotropic dispersion of
-        every sublattice follows from the magnetic form factors of its atoms
-        for the number density of all atoms, so that their sum equals the
-        gyrotropic dispersion without sublattices, and the ``gyrotropy`` is
+        With the ``sublattices`` of the atoms, the gyrotropic dispersion and
+        the magnetic linear dichroism of every sublattice follow from the
+        magnetic and MLD form factors of its atoms for the number density of
+        all atoms, so that their sums equal the dispersions without
+        sublattices, and the ``gyrotropy`` and the ``mld_coupling`` are
         ``"sublattices"``, see :class:`Dielectric`.
 
         Args:
@@ -1591,11 +1748,13 @@ class Dielectric(Parameter):
         eps0 = _Atoms(atoms)
         if fallback is not None:
             eps0 = eps0 | fallback
+        magnetic = any(atom.has_magnetic_form_factor for atom, _ in atoms)
+        dichroic = any(atom.has_mld_form_factor for atom, _ in atoms)
         if sublattices is None:
-            magnetic = any(atom.has_magnetic_form_factor for atom, _ in atoms)
             return cls(
                 eps0=eps0,
-                eps_mag=_Atoms(atoms, magnetic=True) if magnetic else None,
+                eps_mag=_Atoms(atoms, part="gyrotropic") if magnetic else None,
+                eps_mld=_Atoms(atoms, part="mld") if dichroic else None,
                 strain_model="density",
             )
         sublattices = list(sublattices)
@@ -1606,20 +1765,44 @@ class Dielectric(Parameter):
         indices = [index for index in sublattices if index is not None]
         if not indices or any(int(index) != index or index < 0 for index in indices):
             raise ValueError("The sublattices must be indices from 0 or None!")
-        eps_mag = []
-        for index in range(int(max(indices)) + 1):
-            select = [
-                i
-                for i, (sublattice, (atom, _)) in enumerate(zip(sublattices, atoms))
-                if sublattice == index and atom.has_magnetic_form_factor
-            ]
-            eps_mag.append(_Atoms(atoms, magnetic=True, select=select) if select else None)
-        if all(part is None for part in eps_mag):
-            raise ValueError("None of the atoms of the sublattices has magnetic form factors!")
-        return cls(eps0=eps0, eps_mag=eps_mag, strain_model="density", gyrotropy="sublattices")
+
+        def per_sublattice(part, has):
+            """dispersions of the part per sublattice, or None without any"""
+            parts = []
+            for index in range(int(max(indices)) + 1):
+                select = [
+                    i
+                    for i, (sublattice, (atom, _)) in enumerate(zip(sublattices, atoms))
+                    if sublattice == index and getattr(atom, has)
+                ]
+                parts.append(_Atoms(atoms, part=part, select=select) if select else None)
+            return None if all(p is None for p in parts) else parts
+
+        eps_mag = per_sublattice("gyrotropic", "has_magnetic_form_factor")
+        eps_mld = per_sublattice("mld", "has_mld_form_factor")
+        if eps_mag is None and eps_mld is None:
+            raise ValueError(
+                "None of the atoms of the sublattices has magnetic or MLD form factors!"
+            )
+        return cls(
+            eps0=eps0,
+            eps_mag=eps_mag,
+            strain_model="density",
+            gyrotropy="sublattices" if eps_mag is not None else None,
+            eps_mld=eps_mld,
+            mld_coupling="sublattices",
+        )
 
     def _set_fields(
-        self, eps0, eps_mag, strain_model, deps_dstrain, euler_angles=None, gyrotropy=None
+        self,
+        eps0,
+        eps_mag,
+        strain_model,
+        deps_dstrain,
+        euler_angles=None,
+        gyrotropy=None,
+        eps_mld=None,
+        mld_coupling="net",
     ):
         self._eps0 = self._check_eps0(eps0)
         self._eps_mag = self._check_eps_mag(eps_mag)
@@ -1627,6 +1810,8 @@ class Dielectric(Parameter):
         self._deps_dstrain = self._check_deps_dstrain(deps_dstrain)
         self._euler_angles = self._check_euler_angles(euler_angles)
         self._gyrotropy = self._check_gyrotropy(gyrotropy)
+        self._eps_mld = self._check_eps_mld(eps_mld)
+        self._mld_coupling = self._check_mld_coupling(mld_coupling)
 
     @staticmethod
     def _check_euler_angles(value):
@@ -1643,10 +1828,10 @@ class Dielectric(Parameter):
     def _check_eps0(value):
         if value is not None and not isinstance(value, Dispersion):
             raise TypeError(f"eps0 must be a Dispersion or None, not {type(value).__name__}!")
-        if value is not None and value.kinds & {"voigt", "m"}:
+        if value is not None and value.kinds & {"voigt", "m", "m2"}:
             raise ValueError(
                 "eps0 is the non-magnetic part of the dielectric tensor and cannot be "
-                "given as Voigt constant or magnetic form factors!"
+                "given as Voigt constant or magnetic or MLD form factors!"
             )
         return value
 
@@ -1671,12 +1856,42 @@ class Dielectric(Parameter):
             raise TypeError(f"eps_mag must be a Dispersion or None, not {type(value).__name__}!")
         if not value.scalar:
             raise ValueError("eps_mag must be a scalar Dispersion!")
-        if value.kinds & {"n", "opt_pen_depth", "mass_attenuation", "f"}:
+        if value.kinds & {"n", "opt_pen_depth", "mass_attenuation", "f", "m2"}:
             raise ValueError(
                 "eps_mag is the off-diagonal, gyrotropic element of the dielectric "
                 "tensor and cannot be given as refractive index, penetration depth, mass "
-                "attenuation, or atomic form factors. Use kind='eps', 'delta_beta', 'voigt', "
-                "or 'm'!"
+                "attenuation, or atomic or MLD form factors. Use kind='eps', 'delta_beta', "
+                "'voigt', or 'm'!"
+            )
+        return value
+
+    _mld_couplings = ("net", "sublattices")
+
+    @classmethod
+    def _check_mld_coupling(cls, value):
+        if value not in cls._mld_couplings:
+            raise ValueError(f"mld_coupling must be one of {cls._mld_couplings}, not {value!r}!")
+        return value
+
+    @classmethod
+    def _check_eps_mld(cls, value):
+        """a single magnetic linear dichroic dispersion or a list of them, one
+        per sublattice"""
+        if isinstance(value, (list, tuple)):
+            if len(value) == 0 or all(v is None for v in value):
+                raise ValueError("eps_mld must have a Dispersion for at least one sublattice!")
+            return [None if v is None else cls._check_eps_mld(v) for v in value]
+        if value is None:
+            return None
+        if not isinstance(value, Dispersion):
+            raise TypeError(f"eps_mld must be a Dispersion or None, not {type(value).__name__}!")
+        if not value.scalar:
+            raise ValueError("eps_mld must be a scalar Dispersion!")
+        if value.kinds - {"eps", "chi", "m2"}:
+            raise ValueError(
+                "eps_mld is the difference of the dielectric functions parallel and "
+                "perpendicular to the magnetization and must be given as kind 'eps' or 'chi' "
+                "or by MLD form factors!"
             )
         return value
 
@@ -1713,7 +1928,7 @@ class Dielectric(Parameter):
     @magnitude.setter
     def magnitude(self, value):
         if value is None:
-            fields = (None, None, "none", 0.0, None, None)
+            fields = (None, None, "none", 0.0, None, None, None, "net")
         elif isinstance(value, Dielectric):
             fields = (
                 value.eps0,
@@ -1722,9 +1937,11 @@ class Dielectric(Parameter):
                 value.deps_dstrain,
                 value._euler_angles,
                 value.gyrotropy,
+                value.eps_mld,
+                value.mld_coupling,
             )
         elif isinstance(value, Dispersion):
-            fields = (value, None, "none", 0.0, None, None)
+            fields = (value, None, "none", 0.0, None, None, None, "net")
         else:
             raise TypeError(
                 f"Cannot set the Dielectric from type {type(value).__name__}. "
@@ -1786,6 +2003,36 @@ class Dielectric(Parameter):
         return self._eps_mag if isinstance(self._eps_mag, list) else [self._eps_mag]
 
     @property
+    def eps_mld(self):
+        """Dispersion, list[Dispersion]: magnetic linear dichroism
+        :math:`\\varepsilon^\\mathrm{MLD}`, or one per magnetic sublattice."""
+        return self._eps_mld
+
+    @eps_mld.setter
+    def eps_mld(self, value):
+        self._eps_mld = self._check_eps_mld(value)
+        self._notify()
+
+    @property
+    def mld_coupling(self):
+        """str: coupling of the magnetic linear dichroism to the
+        magnetizations of several sublattices, ``"net"`` or
+        ``"sublattices"``."""
+        return self._mld_coupling
+
+    @mld_coupling.setter
+    def mld_coupling(self, value):
+        self._mld_coupling = self._check_mld_coupling(value)
+        self._notify()
+
+    def _eps_mld_parts(self):
+        """magnetic linear dichroic dispersions of all sublattices, a single
+        one, or none"""
+        if self._eps_mld is None:
+            return []
+        return self._eps_mld if isinstance(self._eps_mld, list) else [self._eps_mld]
+
+    @property
     def strain_model(self):
         """str: dependence on the strain, ``none``, ``density``, or
         ``photoelastic``."""
@@ -1839,7 +2086,9 @@ class Dielectric(Parameter):
     # calculations
     # ------------------------------------------------------------------------
 
-    def get_tensor(self, energy, strain=0.0, magnetization=None, density=None, polar=False):
+    def get_tensor(
+        self, energy, strain=0.0, magnetization=None, density=None, polar=False, net=None
+    ):
         """get_tensor
 
         Dielectric tensor for the photon energies, strain, and magnetization.
@@ -1855,13 +2104,20 @@ class Dielectric(Parameter):
                 ``polar=True`` its amplitude and the angles :math:`\\phi` and
                 :math:`\\gamma` as angle Quantities, e.g.
                 ``(1, 90 * u.deg, 0 * u.deg)``, which couples to the sum of all
-                gyrotropic dispersions. A list of the magnetizations of all
-                sublattices couples to the gyrotropic dispersion of every
-                sublattice. Defaults to none.
+                gyrotropic and magnetic linear dichroic dispersions. A list of
+                the magnetizations of all sublattices couples to the
+                dispersion of every sublattice, or by their net magnetization
+                ``net`` to the sum of the dispersions for the ``gyrotropy`` or
+                ``mld_coupling`` ``"net"``. Defaults to none.
             density (float, optional): mass density of the layer (kg/m³),
                 which is required by dispersions from atoms.
             polar (bool, optional): the magnetization is given in polar
                 coordinates. Defaults to False.
+            net (tuple[float], optional): cartesian net magnetization of the
+                list of the magnetizations of the sublattices, which is
+                required for the ``gyrotropy`` or ``mld_coupling`` ``"net"``,
+                e.g. their average weighted by their saturation magnetization,
+                as given by :meth:`.Layer.get_dielectric_tensor`.
 
         Returns:
             eps (ndarray[complex]): dielectric tensor of shape (M, 3, 3), or
@@ -1913,27 +2169,59 @@ class Dielectric(Parameter):
 
         magnetization = _cartesian_magnetizations(magnetization, polar)
         parts = self._eps_mag_parts()
-        if not parts or not np.any(magnetization):
-            return gyrotropic_tensor(eps0, None, np.zeros(3))
+        mld_parts = self._eps_mld_parts()
+        eps = gyrotropic_tensor(eps0, None, np.zeros(3))
+        if not (parts or mld_parts) or not np.any(magnetization):
+            return eps
         scale_mag = scale if np.ndim(scale) == 0 else scale[..., 0, 0]
 
         def evaluate(dispersion):
             return dispersion.evaluate(spectral, density, _VACUUM_ZERO, eps_xx=eps_xx) * scale_mag
 
-        if magnetization.ndim == 1:
-            # the sum of all gyrotropic dispersions couples to a single magnetization
-            eps_mag = sum(evaluate(part) for part in parts if part is not None)
-            return gyrotropic_tensor(eps0, eps_mag, magnetization)
+        def total(dispersions):
+            return sum(evaluate(part) for part in dispersions if part is not None)
+
+        sublattices = magnetization.ndim == 2
+        if not sublattices:
+            net = magnetization
+        elif (parts and self._gyrotropy == "net") or (mld_parts and self._mld_coupling == "net"):
+            # the net magnetization of the sublattices is given, e.g. by the layer
+            if net is None:
+                raise ValueError(
+                    "The coupling 'net' of the magnetizations of several sublattices requires "
+                    "their net magnetization, e.g. by Layer.get_dielectric_tensor()!"
+                )
+            net = _cartesian_magnetization(net)
+
+        # gyrotropic part, linear in the magnetization
+        if parts and (not sublattices or self._gyrotropy == "net"):
+            eps = gyrotropic_tensor(eps, total(parts), net)
+        elif parts:
+            self._check_sublattices(parts, magnetization, "gyrotropic", "eps_mag")
+            for part, m in zip(parts, magnetization):
+                if part is not None and np.any(m):
+                    eps = gyrotropic_tensor(eps, evaluate(part), m)
+
+        # magnetic linear dichroism, quadratic in the magnetization
+        if mld_parts and (not sublattices or self._mld_coupling == "net"):
+            eps = _add_mld(eps, total(mld_parts), np.outer(net, net))
+        elif mld_parts:
+            self._check_sublattices(
+                mld_parts, magnetization, "magnetic linear dichroic", "eps_mld"
+            )
+            for part, m in zip(mld_parts, magnetization):
+                if part is not None and np.any(m):
+                    eps = _add_mld(eps, evaluate(part), np.outer(m, m))
+        return eps
+
+    @staticmethod
+    def _check_sublattices(parts, magnetization, label, name):
+        """one dispersion per sublattice for the coupling to every sublattice"""
         if len(parts) != len(magnetization):
             raise ValueError(
                 f"The magnetizations of {len(magnetization):d} sublattices require one "
-                f"gyrotropic dispersion per sublattice in eps_mag, not {len(parts):d}!"
+                f"{label} dispersion per sublattice in {name}, not {len(parts):d}!"
             )
-        eps = gyrotropic_tensor(eps0, None, np.zeros(3))
-        for part, m in zip(parts, magnetization):
-            if part is not None and np.any(m):
-                eps = gyrotropic_tensor(eps, evaluate(part), m)
-        return eps
 
     def get_ref_index(self, energy, strain=0.0, density=None):
         """get_ref_index
@@ -2033,7 +2321,7 @@ class Dielectric(Parameter):
         return 1 - n.real, n.imag
 
     def get_delta_beta_mag(
-        self, energy, strain=0.0, density=None, magnetization=None, polar=False
+        self, energy, strain=0.0, density=None, magnetization=None, polar=False, net=None
     ):
         r"""get_delta_beta_mag
 
@@ -2071,6 +2359,8 @@ class Dielectric(Parameter):
                 magnetization along :math:`z`.
             polar (bool, optional): the magnetization is given in polar
                 coordinates. Defaults to False.
+            net (tuple[float], optional): cartesian net magnetization of the
+                magnetizations of the sublattices, see :meth:`get_tensor`.
 
         Returns:
             (tuple):
@@ -2090,12 +2380,18 @@ class Dielectric(Parameter):
                     "magnetic optical constants per unit net magnetization!"
                 )
             magnetization, polar = (0, 0, 1), False
-        # the magnetic part of eps_xy = -i eps_mag for the magnetization along z
+        # the antisymmetric part of eps_xy = -i eps_mag for the magnetization
+        # along z, without the symmetric magnetic linear dichroism
         eps = self.get_tensor(
-            energy, strain, magnetization=magnetization, density=density, polar=polar
+            energy,
+            strain,
+            magnetization=magnetization,
+            density=density,
+            polar=polar,
+            net=net,
         )
         eps -= self.get_tensor(energy, strain, magnetization=(0, 0, 0), density=density)
-        eps_mag = 1j * eps[:, 0, 1]
+        eps_mag = 1j * (eps[:, 0, 1] - eps[:, 1, 0]) / 2
         return eps_mag.real / 2, -eps_mag.imag / 2
 
     def get_absorption_coefficient(self, energy, strain=0.0, density=None):
@@ -2175,6 +2471,10 @@ class Dielectric(Parameter):
             text += f", eps_mag={self._eps_mag!r}"
         if self._gyrotropy is not None:
             text += f", gyrotropy={self._gyrotropy}"
+        if self._eps_mld is not None:
+            text += f", eps_mld={self._eps_mld!r}"
+            if self._mld_coupling != "net":
+                text += f", mld_coupling={self._mld_coupling}"
         if self._euler_angles is not None:
             text += f", euler_angles={list(self._euler_angles)}"
         if self._strain_model != "none":
@@ -2224,7 +2524,12 @@ class Dielectric(Parameter):
 
     def _strain_entries(self):
         """Symbols and descriptions of the strain dependence for the display."""
-        scaled = "ε⁰ and εᵐ" if self._eps_mag is not None else "ε⁰"
+        magnetic = [
+            symbol
+            for symbol, value in (("εᵐ", self._eps_mag), ("εᴹᴸᴰ", self._eps_mld))
+            if value is not None
+        ]
+        scaled = " and ".join(["ε⁰"] + magnetic) if len(magnetic) < 2 else "ε⁰, εᵐ, and εᴹᴸᴰ"
         if self._strain_model == "density":
             return [(r"s(\eta)", f"1/(1+η) for {scaled}")]
         deps = self._deps_dstrain
@@ -2236,8 +2541,8 @@ class Dielectric(Parameter):
                 deps = np.diagonal(deps)
             deps = _format_values(deps)
         entries = [(r"\mathrm{d}\varepsilon/\mathrm{d}\eta", f"{deps} for ε⁰")]
-        if self._eps_mag is not None:
-            entries.append((r"s(\eta)", "1/(1+η) for εᵐ"))
+        if magnetic:
+            entries.append((r"s(\eta)", f"1/(1+η) for {' and '.join(magnetic)}"))
         return entries
 
     def _not_defined(self, dispersion, error):
@@ -2267,7 +2572,7 @@ class Dielectric(Parameter):
                 for j, column in enumerate("xyz"):
                     if eps0[i, j] != 0:
                         entries.append((r"\varepsilon^0_{" + row + column + "}", eps0[i, j]))
-        for symbol, part in self._eps_mag_symbols():
+        for symbol, part in self._magnetic_symbols():
             try:
                 eps_mag = part.evaluate(
                     energy, density, _VACUUM_ZERO, eps_xx=np.array([eps0[0, 0]])
@@ -2279,12 +2584,25 @@ class Dielectric(Parameter):
 
     def _eps_mag_symbols(self):
         """symbols and gyrotropic dispersions, numbered by their sublattice"""
-        if not isinstance(self._eps_mag, list):
-            parts = self._eps_mag_parts()
-            return [(r"\varepsilon^\mathrm{m}", part) for part in parts]
+        return self._numbered_symbols(r"\varepsilon^\mathrm{m}", self._eps_mag)
+
+    def _magnetic_symbols(self):
+        """symbols and dispersions of the gyrotropic and the magnetic linear
+        dichroic part, numbered by their sublattice"""
+        return self._eps_mag_symbols() + self._numbered_symbols(
+            r"\varepsilon^\mathrm{MLD}", self._eps_mld
+        )
+
+    @staticmethod
+    def _numbered_symbols(symbol, value):
+        """symbols and dispersions, numbered by their sublattice for a list"""
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            return [(symbol, value)]
         return [
-            (r"\varepsilon^\mathrm{m}_{" + f"{a + 1:d}" + "}", part)
-            for a, part in enumerate(self._eps_mag)
+            (symbol + "_{" + f"{a + 1:d}" + "}", part)
+            for a, part in enumerate(value)
             if part is not None
         ]
 
@@ -2293,21 +2611,22 @@ class Dielectric(Parameter):
         plain text."""
         text = super()._format_symbol(symbol, mode)
         if mode == "text":
-            text = text.replace("^m", "ᵐ").replace("_{", "_").replace("}", "")
+            text = text.replace("^{MLD}", "ᴹᴸᴰ").replace("^m", "ᵐ")
+            text = text.replace("_{", "_").replace("}", "")
         return text
 
     def _relation(self, index):
         """The dispersions are only described without a display energy."""
         if self._eps0 is None or self._display_energy is not None:
             return "="
-        return ":" if index < 1 + len(self._eps_mag_symbols()) else "="
+        return ":" if index < 1 + len(self._magnetic_symbols()) else "="
 
     def _entries(self, mode):
         if self._eps0 is None:
             entries = [(self._latex_symbol(), "", "not set")]
         elif self._display_energy is None:
             entries = [(r"\varepsilon^0", "", self._eps0._label())]
-            for symbol, part in self._eps_mag_symbols():
+            for symbol, part in self._magnetic_symbols():
                 entries.append((symbol, "", part._label()))
         else:
             energy = self._display_energy
@@ -2321,6 +2640,14 @@ class Dielectric(Parameter):
                 "sublattices": "magnetization of every sublattice",
             }[self._gyrotropy]
             entries.append((r"\mathbf{m}", "", f"{coupling} (gyrotropy {self._gyrotropy})"))
+        if self._eps0 is not None and self._mld_coupling == "sublattices":
+            entries.append(
+                (
+                    r"\mathbf{m}\mathbf{m}",
+                    "",
+                    "magnetization of every sublattice (mld_coupling sublattices)",
+                )
+            )
         if self._eps0 is not None and self._euler_angles is not None:
             angles = ", ".join(f"{np.rad2deg(a):.4g}°" for a in self._euler_angles)
             entries.append(("R", "", f"Euler (z-x-z): ({angles})"))
@@ -2333,7 +2660,11 @@ class Dielectric(Parameter):
                 self._format_text(value, mode)
                 if isinstance(value, str)
                 else _format_value(
-                    value, mode, near_one=not symbol.startswith(r"\varepsilon^\mathrm{m}")
+                    value,
+                    mode,
+                    near_one=not symbol.startswith(
+                        (r"\varepsilon^\mathrm{m}", r"\varepsilon^\mathrm{MLD}")
+                    ),
                 ),
                 "",
             )

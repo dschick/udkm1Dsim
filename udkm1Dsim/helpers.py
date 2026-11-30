@@ -158,23 +158,32 @@ def read_columns(filename, delimiter=None, columns=3):
 
     Args:
         filename (str): path of the file.
-        delimiter (str, optional): column delimiter, by default white space or
-            a comma.
+        delimiter (str, optional): column delimiter, by default a comma if the
+            lines of numbers contain one, else white space.
         columns (int, optional): number of columns. Defaults to 3.
 
     Returns:
         data (ndarray[float]): columns of shape (N, columns).
 
+    Raises:
+        ValueError: if the file has fewer columns or no lines of numbers.
+
     """
     if delimiter is None:
+        # only the lines of numbers decide, as comments and headers may contain commas
         with open(filename) as file:
-            text = file.read()
-        delimiter = "," if "," in text else None
+            lines = [line.split("#")[0].strip() for line in file]
+        numbers = [line for line in lines if line[:1] in "+-.0123456789" and line]
+        delimiter = "," if any("," in line for line in numbers) else None
     data = np.atleast_2d(np.genfromtxt(filename, comments="#", delimiter=delimiter))
     if data.shape[1] < columns:
         raise ValueError(f"{filename} must have at least {columns} columns!")
     # lines without a number in the first column, e.g. headers
-    return data[~np.isnan(data[:, 0]), :columns]
+    data = data[~np.isnan(data[:, 0]), :columns]
+    if len(data) == 0:
+        separator = delimiter or "white space"
+        raise ValueError(f"{filename} has no lines of numbers with the delimiter {separator!r}!")
+    return data
 
 
 def make_hash_md5(obj):
